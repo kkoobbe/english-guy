@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>今日学习 · English Guy</title>
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261217e">
 </head>
 <body data-page="deck">
 <aside class="app-nav">
@@ -32,7 +32,7 @@
 </main>
 <script src="mock.js"></script>
 <script src="api.js"></script>
-<script src="study.js"></script>
+<script src="study.js?v=20261217e"></script>
 <script src="nav-active.js"></script>
 <script>
 (function () {
@@ -46,32 +46,50 @@
   function esc(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   }
+  var view = { mode: "home", q: "", day: "", page: 0, open: false, month: "", detail: "" };
+  function dayLabel(day) {
+    if (!day) return "选择日期";
+    var parts = day.split("-");
+    return Number(parts[1]) + " 月 " + Number(parts[2]) + " 日";
+  }
+  function shiftMonth(delta) {
+    var parts = (view.month || Study.today().slice(0, 7)).split("-");
+    var date = new Date(Number(parts[0]), Number(parts[1]) - 1 + delta, 1);
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    view.month = date.getFullYear() + "-" + pad(date.getMonth() + 1);
+  }
+  function wordLine(item) {
+    return '<div class="mem-line"><b>' + esc(item.head) + "</b><span>" + esc(item.meaning) + "</span></div>";
+  }
   function chainCard(item, featured, goal) {
-    var progress = Study.progress(item[0]);
-    var backend = Study.isLive(goal);   // 今天的队列来自后端
+    var backend = Study.isLive(goal);
     if (backend && !featured) {
-      // 后端的今日队列只针对一本词库，其他词库要先切换过去
       return '<article class="card">' +
         '<div class="eyebrow">' + esc(item[2]) + '</div>' +
         '<h2 class="entry-title">' + esc(item[1]) + '</h2>' +
         '<p class="page-sub">换到这本词库后，今天的复习和新词都从这本词库里取。</p>' +
         '<div class="choice-bar"><button type="button" class="btn btn-primary" data-switch="' + item[0] + '">换到这本词库</button></div></article>';
     }
-    var pct = progress.total ? Math.round(progress.mastered / progress.total * 100) : 0;
-    if (!progress.total) {
+    var progress = Study.progress(item[0]);
+    var total = Study.bookTotal ? Study.bookTotal(item[0]) : progress.total;
+    if (!total) total = progress.total;
+    if (!total) {
       return '<article class="card">' +
         '<div class="eyebrow">' + esc(item[2]) + '</div>' +
         '<h2 class="entry-title">' + esc(item[1]) + '</h2>' +
         '<p class="page-sub">' + (backend ? "今天的词都学完了，可以换一本词库。" : "这本词库还没有词，暂时不能学。") + '</p></article>';
     }
+    var mastered = Study.masteredWords ? Study.masteredWords(item[0]) : [];
+    var todayList = Study.justToday ? Study.justToday(item[0]) : [];
+    var pct = Math.round(mastered.length / total * 100);
     var plan = Study.chain(item[0]);
     var reviewText = plan.reviewBusy ? (plan.waiting ? "还有 " + plan.waiting + " 个" : "还没做完") : "今天这一步完成";
     var learnText = plan.reviewBusy ? "等复习做完" : (plan.learnBusy ? "还可学 " + plan.remain + " 个" : "今天这一步完成");
     var readText = plan.reviewBusy || plan.learnBusy ? "等背词做完" : (plan.readBusy ? plan.pendingRead.length + " 个词还没读" : (plan.passages.length ? "今天这一步完成" : "今天这些词还没有配到段落"));
     var action = plan.next === "review"
-      ? '<a class="btn btn-primary" data-start="' + item[0] + '" href="study.html?exam=' + item[0] + '&mode=review">' + (Study.hasRun(item[0], "review") ? "继续复习" : "开始复习") + "</a>"
+      ? '<a class="btn btn-primary" href="study.html?exam=' + item[0] + '&mode=review">' + (Study.hasRun(item[0], "review") ? "继续复习" : "开始复习") + "</a>"
       : plan.next === "new"
-        ? '<a class="btn btn-primary" data-start="' + item[0] + '" href="study.html?exam=' + item[0] + '&mode=new">' + (Study.hasRun(item[0], "new") ? "继续新词" : "学习新词") + "</a>"
+        ? '<a class="btn btn-primary" href="study.html?exam=' + item[0] + '&mode=new">' + (Study.hasRun(item[0], "new") ? "继续新词" : "学习新词") + "</a>"
         : plan.next === "read"
           ? '<a class="btn btn-primary" href="passages.html?exam=' + item[0] + '">去阅读</a>'
           : '<a class="btn btn-primary" href="stats.html">看今天的复盘</a>';
@@ -82,32 +100,182 @@
         '<li class="' + (!plan.reviewBusy && !plan.learnBusy && !plan.readBusy ? "is-done" : "") + '"><span>3 阅读</span><span>' + readText + "</span></li>" +
         "</ol>"
       : "";
+    var todayHtml = featured && todayList.length
+      ? '<p class="mem-label">今天刚记住</p>' + todayList.map(wordLine).join("")
+      : "";
+    var archiveBtn = featured
+      ? '<button type="button" class="btn btn-ghost" data-archive>查看记忆</button>'
+      : "";
     var side = featured && plan.readingWords.length && plan.next !== "read" && plan.next !== "done"
       ? '<a class="btn btn-ghost" href="passages.html?exam=' + item[0] + '">先看能读的词</a>'
       : "";
     return '<article class="card">' +
       '<div class="eyebrow">' + esc(item[2]) + '</div>' +
       '<h2 class="entry-title">' + esc(item[1]) + '</h2>' +
-      '<p class="page-sub" style="margin-bottom:12px">' + (progress.live
-        ? "今天共 " + progress.total + " 个词，已学完 " + progress.mastered + " 个"
-        : "已记忆 " + progress.mastered + " / " + progress.total) + "</p>" +
+      '<p class="page-sub" style="margin-bottom:12px">已记忆 ' + mastered.length + " / " + total + "</p>" +
       '<div class="deck-strip" style="margin-bottom:14px"><span class="strip-rule"><i class="strip-fill" style="width:' + pct + '%"></i></span></div>' +
-      steps +
-      '<div class="choice-bar">' + action + side + "</div></article>";
+      todayHtml + steps +
+      '<div class="choice-bar">' + action + archiveBtn + side + "</div></article>";
+  }
+  function calendarHtml(days) {
+    var parts = view.month.split("-");
+    var year = Number(parts[0]);
+    var month = Number(parts[1]) - 1;
+    var first = new Date(year, month, 1).getDay();
+    var lead = (first + 6) % 7;
+    var count = new Date(year, month + 1, 0).getDate();
+    var cells = "";
+    var i;
+    for (i = 0; i < lead; i++) cells += '<span class="mem-day is-off"></span>';
+    for (i = 1; i <= count; i++) {
+      var key = view.month + "-" + (i < 10 ? "0" : "") + i;
+      if (days[key]) {
+        cells += '<button type="button" class="mem-day is-on' + (key === view.day ? " is-picked" : "") +
+          '" data-day="' + key + '">' + i + "</button>";
+      } else {
+        cells += '<span class="mem-day is-off">' + i + "</span>";
+      }
+    }
+    return '<div class="mem-cal-head"><div class="mem-cal-title">' + (month + 1) + " 月<small>" + year + "</small></div>" +
+      '<div class="mem-cal-nav"><button type="button" data-month="-1" aria-label="上个月">‹</button>' +
+      '<button type="button" data-month="1" aria-label="下个月">›</button></div></div>' +
+      '<div class="mem-cal-grid">' + ["一", "二", "三", "四", "五", "六", "日"].map(function (name) {
+        return '<div class="mem-dow">' + name + "</div>";
+      }).join("") + "</div>" +
+      '<div class="mem-cal-grid mem-cal-days">' + cells + "</div>" +
+      '<p class="mem-hint">灰色日期没有学习记录，不能选。</p>';
+  }
+  function archiveCard(item) {
+    var pageSize = 8;
+    var all = Study.memoryDemo ? Study.memoryDemo(item[0]) : [];
+    var days = {};
+    all.forEach(function (word) { if (word.day) days[word.day] = true; });
+    var q = view.q.trim().toLowerCase();
+    var matched = all.filter(function (word) {
+      if (view.day && word.day !== view.day) return false;
+      if (q && String(word.head || "").toLowerCase().indexOf(q) !== 0) return false;
+      return true;
+    });
+    var pages = Math.max(1, Math.ceil(matched.length / pageSize) || 1);
+    var page = parseInt(view.page, 10);
+    if (!isFinite(page) || page < 0) page = 0;
+    if (page >= pages) page = pages - 1;
+    view.page = page;
+    var slice = matched.slice(page * pageSize, page * pageSize + pageSize);
+    var empty = !all.length
+      ? "这本词库还没有可以演示的词。"
+      : view.day && q
+        ? "这一天没有以「" + view.q.trim() + "」开头的词。"
+        : view.day
+          ? "这一天没有记住的词。"
+          : q
+            ? "没有以「" + view.q.trim() + "」开头的词。"
+            : "这一页没有词。";
+    var list = slice.length
+      ? '<div class="mem-list">' + slice.map(function (word) {
+          var open = view.detail === word.head;
+          return '<button type="button" class="word-row mem-pick' + (open ? " is-open" : "") + '" data-detail="' + esc(word.head) + '">' +
+            '<span class="word-head">' + esc(word.head) + '</span><span class="word-meaning">' + esc(word.meaning) +
+            '</span><span class="word-date">' + esc(word.day ? word.day.slice(5) : "") + "</span></button>" +
+            (open ? '<div class="mem-detail"><span>' + esc(word.phonetic || "") + "</span><p>" + esc(word.example || "这个词还没有例句。") + "</p></div>" : "");
+        }).join("") + "</div>"
+      : '<p class="mem-empty">' + esc(empty) + "</p>";
+    var filter = view.day
+      ? '<div class="mem-filter"><span>' + dayLabel(view.day) + " · " + matched.length +
+        ' 个</span><button type="button" class="mem-clear" data-clear-day>看全部日期</button></div>'
+      : "";
+    var pager = all.length
+      ? '<div class="mem-pager"><button type="button" data-mem-page="-1"' + (page ? "" : " disabled") + ">上一页</button><b>" +
+        (page + 1) + " / " + pages + '</b><button type="button" data-mem-page="1"' +
+        (page + 1 < pages ? "" : " disabled") + ">下一页</button><span>每页 " + pageSize + " 个</span></div>"
+      : "";
+    return '<button type="button" class="mem-back" data-back>返回今日学习</button>' +
+      '<div class="mem-head"><h2 class="list-title">记忆<small>' + esc(item[2]) + " · " + all.length + " 个 · 原型演示</small></h2>" +
+      '<div class="mem-tools"><div class="mem-pop' + (view.open ? " is-open" : "") + '" id="datePop">' +
+      '<button type="button" class="mem-field mem-date' + (view.day ? "" : " is-empty") + '" id="dateToggle" data-date-toggle>' +
+      dayLabel(view.day) + "</button>" +
+      '<div class="mem-panel">' + calendarHtml(days) + "</div></div>" +
+      '<input class="mem-field" id="memSearch" value="' + esc(view.q) + '" placeholder="搜索词头" autocomplete="off"></div></div>' +
+      filter + list + pager;
   }
   function render() {
-    var goal = Study.goalExam();
-    var featured = exams.filter(function (item) { return item[0] === goal; })[0] || exams[0];
-    var others = exams.filter(function (item) { return item[0] !== featured[0]; });
-    document.getElementById("featured").innerHTML = chainCard(featured, true, goal);
-    document.getElementById("otherList").innerHTML = others.map(function (item) { return chainCard(item, false, goal); }).join("");
-    document.getElementById("pageSub").textContent = "当前是" + featured[1] + "。今天按复习、新词、阅读这条链往下做。其他词库在「换一本」里。";
+    try {
+      var goal = Study.goalExam();
+      var featured = exams.filter(function (item) { return item[0] === goal; })[0] || exams[0];
+      var others = exams.filter(function (item) { return item[0] !== featured[0]; });
+      document.getElementById("featured").innerHTML = view.mode === "archive"
+        ? archiveCard(featured)
+        : chainCard(featured, true, goal);
+      document.getElementById("otherList").innerHTML = others.map(function (item) { return chainCard(item, false, goal); }).join("");
+      document.getElementById("pageSub").textContent = view.mode === "archive"
+        ? "正在看" + featured[1] + "里已经记住的词。返回后继续今天的学习。"
+        : "当前是" + featured[1] + "。今天按复习、新词、阅读这条链往下做。其他词库在「换一本」里。";
+    } catch (err) {
+      document.getElementById("featured").innerHTML = '<article class="card"><h2 class="entry-title">今日学习没有显示出来</h2><p class="page-sub">' +
+        esc(err && err.message ? err.message : err) + "</p></article>";
+    }
   }
   document.getElementById("bookArea").addEventListener("click", function (event) {
-    var button = event.target.closest("[data-switch]");
-    if (!button) return;
-    button.disabled = true;
-    API.updateProfile({ exam: button.dataset.switch }).then(function () { location.reload(); });
+    var sw = event.target.closest("[data-switch]");
+    if (sw) {
+      sw.disabled = true;
+      API.updateProfile({ exam: sw.dataset.switch }).then(function () { location.reload(); });
+      return;
+    }
+    if (event.target.closest("[data-archive]")) {
+      view.mode = "archive";
+      view.q = "";
+      view.page = 0;
+      view.detail = "";
+      var latest = (Study.memoryDemo ? Study.memoryDemo(Study.goalExam()) : []).reduce(function (acc, item) {
+        return item.day > acc ? item.day : acc;
+      }, "");
+      view.day = latest;
+      view.month = latest ? latest.slice(0, 7) : Study.today().slice(0, 7);
+      view.open = true;
+      render();
+      return;
+    }
+    if (event.target.closest("[data-back]")) { view.mode = "home"; view.open = false; view.detail = ""; render(); return; }
+    var detailBtn = event.target.closest("[data-detail]");
+    if (detailBtn) {
+      view.detail = view.detail === detailBtn.getAttribute("data-detail") ? "" : detailBtn.getAttribute("data-detail");
+      view.open = false;
+      render();
+      return;
+    }
+    if (event.target.closest("[data-clear-day]")) { view.day = ""; view.page = 0; view.open = false; render(); return; }
+    var pager = event.target.closest("[data-mem-page]");
+    if (pager && !pager.disabled) {
+      var step = parseInt(pager.getAttribute("data-mem-page"), 10);
+      var current = parseInt(view.page, 10);
+      view.page = (isFinite(current) ? current : 0) + (isFinite(step) ? step : 0);
+      view.open = false;
+      render();
+      return;
+    }
+    var dayBtn = event.target.closest("[data-day]");
+    if (dayBtn) { view.day = dayBtn.dataset.day; view.page = 0; view.open = false; render(); return; }
+    var monthBtn = event.target.closest("[data-month]");
+    if (monthBtn) { shiftMonth(Number(monthBtn.dataset.month)); view.open = true; render(); return; }
+    if (event.target.closest("#dateToggle, [data-date-toggle]")) {
+      if (!view.month) view.month = Study.today().slice(0, 7);
+      view.open = !view.open;
+      render();
+      return;
+    }
+    if (view.open && !event.target.closest("#datePop")) { view.open = false; render(); }
+  });
+  document.getElementById("bookArea").addEventListener("input", function (event) {
+    if (event.target.id !== "memSearch") return;
+    view.q = event.target.value;
+    view.page = 0;
+    var pos = event.target.selectionStart;
+    render();
+    var again = document.getElementById("memSearch");
+    if (!again) return;
+    again.focus();
+    again.setSelectionRange(pos, pos);
   });
   render();
   Study.loadBackend().then(render);

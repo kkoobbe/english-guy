@@ -965,3 +965,100 @@ mark.hit-word {
   * { transition: none !important; }
   html { scroll-behavior: auto; }
 }
+
+/* 今日学习：已背单词。追加在文件末尾，避免打乱原有样式。 */
+.mem-label {
+  margin: 0 0 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: .16em;
+  color: var(--text-sub);
+}
+.mem-line {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.mem-line b { font-family: var(--font-display); font-size: 20px; font-weight: 700; }
+.mem-line span { color: var(--text-sub); font-size: 14px; align-self: center; }
+.mem-back { margin-bottom: 18px; font-size: 14px; letter-spacing: .06em; color: var(--text-sub); background: none; border: 0; padding: 0; cursor: pointer; }
+.mem-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.mem-tools { display: flex; gap: 8px; align-items: flex-start; }
+.mem-field {
+  width: 180px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 8px 14px;
+  font-family: var(--font-body);
+}
+.mem-field::placeholder { color: var(--text-sub); }
+.mem-date { text-align: left; cursor: pointer; }
+.mem-date.is-empty { color: var(--text-sub); }
+.mem-pop { position: relative; }
+.mem-panel {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 248px;
+  padding: 12px 12px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 28px rgba(26, 23, 20, .08);
+}
+.mem-pop.is-open .mem-panel { display: block; }
+.mem-cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.mem-cal-title { font-family: var(--font-display); font-size: 16px; font-weight: 700; }
+.mem-cal-title small { margin-left: 6px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em; font-weight: 400; color: var(--text-sub); }
+.mem-cal-nav { display: flex; gap: 4px; }
+.mem-cal-nav button, .mem-day {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  font-family: var(--font-body);
+  cursor: pointer;
+  padding: 0;
+}
+.mem-cal-nav button {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1;
+  transition: background 180ms ease, color 180ms ease;
+}
+.mem-cal-nav button:hover { background: var(--text); color: var(--bg); }
+.mem-cal-grid { display: grid; grid-template-columns: repeat(7, 22px); justify-content: space-between; gap: 3px 0; }
+.mem-cal-days { transition: opacity 240ms ease, transform 240ms ease; }
+.mem-dow, .mem-day { width: 22px; height: 22px; line-height: 22px; text-align: center; }
+.mem-dow { font-family: var(--font-mono); font-size: 9px; letter-spacing: .08em; color: var(--text-sub); }
+.mem-day { font-size: 12px; border-radius: 2px; transition: background 180ms ease, color 180ms ease; }
+.mem-day.is-off { color: #c9bfae; cursor: default; }
+.mem-day.is-on:hover { color: var(--accent); }
+.mem-day.is-picked { background: var(--primary); color: var(--bg); }
+.mem-day.is-picked:hover { color: var(--bg); }
+.mem-hint { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--text-sub); }
+.mem-filter, .mem-list, .mem-pager { transition: opacity 220ms ease, transform 220ms ease; }
+.mem-filter { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 8px 0 4px; font-size: 14px; }
+.mem-clear { background: none; border: 0; border-bottom: 1px solid var(--text); padding: 0; cursor: pointer; font-size: 13px; letter-spacing: .06em; }
+.mem-empty { color: var(--text-sub); padding: 16px 0; }
+.mem-pick { width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; background: transparent; border: 0; appearance: none; }
+.mem-detail { padding: 0 0 14px; border-bottom: 1px solid var(--border); color: var(--text-sub); font-size: 14px; }
+.mem-detail span { font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; }
+.mem-detail p { margin: 4px 0 0; }
+.mem-pager { display: flex; gap: 18px; align-items: center; margin-top: 8px; color: var(--text-sub); font-size: 13px; letter-spacing: .06em; }
+.mem-pager button { background: none; border: 0; padding: 0; color: inherit; cursor: pointer; font: inherit; letter-spacing: inherit; }
+.mem-pager button:disabled { color: #c9bfae; cursor: default; }
+.mem-pager b { color: var(--text); font-weight: 600; }
+@media (max-width: 768px) {
+  .mem-tools { flex-direction: column; }
+  .mem-field { width: 100%; }
+  .mem-panel { right: auto; left: 0; }
+}

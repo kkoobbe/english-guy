@@ -28,11 +28,24 @@ var Study = (function () {
   }
 
   // 读取个性页的设置和今日队列。后端可用时返回 true，并已调用 useDeck。
+  var bookTotals = {};
+  function rememberTotals(payload) {
+    (payload || []).forEach(function (exam) {
+      (exam.books || []).forEach(function (book) {
+        if (book && book.total) bookTotals[book.id] = book.total;
+      });
+    });
+  }
   function loadBackend() {
     if (!window.API || !API.loadProfile) return Promise.resolve(false);
     return API.loadProfile()
-      .then(function () { return API.fetchDeck(); })
-      .then(function (res) { return res.code === 0 && useDeck(res.data, goalExam()); });
+      .then(function () {
+        var books = window.API.fetchBooks
+          ? API.fetchBooks().then(function (res) { if (res && res.code === 0) rememberTotals(res.data); })
+          : Promise.resolve();
+        return Promise.all([API.fetchDeck(), books]);
+      })
+      .then(function (res) { return res[0].code === 0 && useDeck(res[0].data, goalExam()); });
   }
 
   function isLive(examId) {
@@ -65,7 +78,10 @@ var Study = (function () {
       return word.books.some(function (id) { return bookIds.indexOf(id) !== -1; });
     });
   }
-  function records() { return read(RECORDS, {}); }
+  function records() {
+    var data = read(RECORDS, {});
+    return data && typeof data === "object" ? data : {};
+  }
   // 后端单词的编号和演示单词的编号会重复，本地记录分开存
   function recordsKey(examId) {
     return isLive(examId) ? examId + "@live" : examId;
@@ -178,7 +194,7 @@ var Study = (function () {
       // 后端的单词只要出现在演示段落里就算，不要求先在本地有记录
       return pool(examId).filter(function (word) {
         return (window.DB.passages || []).some(function (passage) {
-          return passage.words.indexOf(word.head) !== -1;
+          return (passage.words || []).indexOf(word.head) !== -1;
         });
       });
     }
@@ -186,7 +202,7 @@ var Study = (function () {
       var record = recordOf(examId, word.id);
       if (!record) return false;
       var listed = (window.DB.passages || []).some(function (passage) {
-        return passage.words.indexOf(word.head) !== -1;
+        return (passage.words || []).indexOf(word.head) !== -1;
       });
       if (!listed) return false;
       if (record.priority || record.lastResult === "wrong" || record.lastResult === "fuzzy") return true;
@@ -197,7 +213,7 @@ var Study = (function () {
   function passagesFor(words) {
     var heads = words.map(function (word) { return word.head; });
     return (window.DB.passages || []).map(function (passage, index) {
-      var matched = passage.words.filter(function (head) { return heads.indexOf(head) !== -1; });
+      var matched = (passage.words || []).filter(function (head) { return heads.indexOf(head) !== -1; });
       if (!matched.length) return null;
       return {
         index: index,
@@ -435,9 +451,74 @@ var Study = (function () {
     while (wrong.length < 3) wrong.push(DB.words[wrong.length % DB.words.length]);
     return shuffle(wrong.map(function (item) { return item.meaning; }).concat([word.meaning]));
   }
+  function listed(examId, pred) {
+    var book = records()[recordsKey(examId)] || {};
+    var out = [];
+    Object.keys(book).forEach(function (id) {
+      var record = book[id];
+      if (!record || !pred(record)) return;
+      var word = wordById(id);
+      var head = record.head || (word && word.head) || "";
+      if (!head) return;
+      out.push({
+        head: head,
+        meaning: record.meaning || (word && word.meaning) || "",
+        day: record.day || "",
+      });
+    });
+    out.sort(function (a, b) { return a.head < b.head ? -1 : a.head > b.head ? 1 : 0; });
+    return out;
+  }
+  function justToday(examId) {
+    var day = today();
+    return listed(examId, function (record) { return record.status === "today" && record.day === day; });
+  }
+  function masteredWords(examId) {
+    return listed(examId, function (record) { return record.status === "mastered"; });
+  }
+  function bookWords(examId) {
+    var bookIds = (window.DB.books || []).filter(function (book) { return book.exam === examId; }).map(function (book) { return book.id; });
+    return (window.DB.words || []).filter(function (word) {
+      return (word.books || []).some(function (id) { return bookIds.indexOf(id) !== -1; });
+    });
+  }
+  function shiftIso(iso, delta) {
+    var parts = iso.split("-");
+    var date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    date.setDate(date.getDate() + delta);
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  }
+  // 原型演示：这本词库里的词按几个日期摊开，方便查看搜索、日历和翻页。真实记住的词覆盖同词头的演示日期。
+  function memoryDemo(examId) {
+    var offsets = [0, -2, -5, -9, -14, -20];
+    var real = {};
+    listed(examId, function (record) { return record.status === "mastered" || record.status === "today"; }).forEach(function (item) {
+      real[item.head.toLowerCase()] = item;
+    });
+    return bookWords(examId).map(function (word, index) {
+      var kept = real[word.head.toLowerCase()];
+      if (kept) return Object.assign({ phonetic: word.phonetic || "", example: word.example || "" }, kept);
+      return {
+        head: word.head,
+        meaning: word.meaning || "",
+        phonetic: word.phonetic || "",
+        example: word.example || "",
+        day: shiftIso(today(), offsets[index % offsets.length]),
+      };
+    }).sort(function (a, b) { return a.head < b.head ? -1 : a.head > b.head ? 1 : 0; });
+  }
+  function bookTotal(examId) {
+    if (bookTotals[examId]) return bookTotals[examId];
+    return pool(examId).length;
+  }
   function finishWord(run, id) {
     var doneStatus = run.mode === "review" ? "mastered" : "today";
-    saveRecord(run.exam, id, { status: doneStatus, reps: 3, day: today(), lastResult: "ok", priority: false });
+    var word = wordById(id);
+    saveRecord(run.exam, id, {
+      status: doneStatus, reps: 3, day: today(), lastResult: "ok", priority: false,
+      head: word && word.head, meaning: word && word.meaning,
+    });
     if (isLive(run.exam)) {
       // 一个词通过后，把它从今天的后端队列里去掉，并记一次「认识」
       live.newIds = live.newIds.filter(function (item) { return item !== id; });
@@ -559,6 +640,10 @@ var Study = (function () {
     availableNew: availableNew,
     hasRun: hasRun,
     progress: progress,
+    justToday: justToday,
+    masteredWords: masteredWords,
+    memoryDemo: memoryDemo,
+    bookTotal: bookTotal,
     reviewIds: reviewIds,
     readingWords: readingWords,
     passagesFor: passagesFor,
