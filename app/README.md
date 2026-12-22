@@ -90,7 +90,7 @@ score = 3.2 × 覆盖率 + 1.6 × 兴趣匹配 + 1.2 × 难度适配 + 0.6 × �
 
 > 细节判断题的当前短板：篡改靠词表，遇到长难句会改得生硬。这正是最该交给 LLM 的第一个环节。
 
-练习题在后端保存和判分：一套题整份存进 `saved_exercise_set`，发给浏览器的内容去掉答案、每道题带编号；判分时按编号从保存的题里取答案，每次作答写入 `answer_log`。口语题不在后端判分，也不写答题记录。收藏和略过存在 `article_status`，文章来源比例存在 `user_setting`。这三张表是后加的，服务启动时自动创建，已有的数据库文件不用处理。
+练习题在后端保存和判分：一套题整份存进 `saved_exercise_set`，发给浏览器的内容去掉答案、每道题带编号；判分时按编号从保存的题里取答案，每次作答写入 `answer_log`。口语题不在后端判分，也不写答题记录。收藏和略过存在 `article_status`，文章来源比例和背词难度存在 `user_setting`。这三张表是后加的，服务启动时自动创建，已有的数据库文件不用处理。
 
 ---
 
@@ -118,8 +118,8 @@ python english_buddy.py ingest ../data/exam-vocabulary.csv ecdict-exam
 |---|---|---|
 | GET | `/api/books` | 五个考试的词书、词数和已学数 |
 | GET | `/api/books/{exam}/words` | 该考试的单词，`offset` 与 `limit` 分页 |
-| GET | `/api/state` | 画像 + 学习统计 + 各考试词库规模 + 文章来源比例 `gen_ratio` |
-| POST | `/api/profile` | 更新考试/行业/兴趣/每日新词，可选 `gen_ratio`（0 到 100 的整数，超出范围按 50） |
+| GET | `/api/state` | 画像 + 学习统计 + 各考试词库规模 + 文章来源比例 `gen_ratio` + 背词难度 `study_difficulty`（`hard` / `medium` / `easy`，默认 `easy`） |
+| POST | `/api/profile` | 只保存请求里传了的项：传了 `exam` 才保存考试/行业/兴趣/每日新词；可选 `gen_ratio`（0 到 100 的整数，超出范围按 50）；可选 `study_difficulty`（取值不在三者之内时返回错误，并且不保存任何偏好） |
 | GET | `/api/deck` | 今日队列（到期复习 + 新词） |
 | POST | `/api/review` | `{word_id, rating:1-4}` → 返回下次到期日 |
 | GET | `/api/articles` | 推荐文章（含 score / hits / reasons / favorite）；不返回已略过的，已收藏的排最前 |

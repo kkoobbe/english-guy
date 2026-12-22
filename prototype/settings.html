@@ -118,6 +118,17 @@
       </div>
 
       <div class="field">
+        <div class="field-label">背词难度
+          <span class="field-hint">过一个词需要答对的次数，新词和复习都按它算；改了之后从下一组开始生效</span>
+        </div>
+        <div class="chip-row" id="difficulty-group">
+          <button type="button" class="chip" data-value="hard">难 · 3 次</button>
+          <button type="button" class="chip" data-value="medium">中 · 2 次</button>
+          <button type="button" class="chip" data-value="easy">易 · 1 次</button>
+        </div>
+      </div>
+
+      <div class="field">
         <div class="field-label">AI 生成文章的比例
           <span class="field-hint">生成文章尚未开放，调整后先保存、暂不生效</span>
         </div>
@@ -209,6 +220,7 @@
   var EXAMS = ["cet4", "cet6", "kaoyan", "ielts", "toefl"];
 
   var examGroup = document.getElementById("exam-group");
+  var difficultyGroup = document.getElementById("difficulty-group");
   var interestGroup = document.getElementById("interest-group");
   var genRatioInput = document.getElementById("gen-ratio");
   var genRatioValue = document.getElementById("gen-ratio-value");
@@ -246,6 +258,7 @@
     });
   }
   bindChipToggle(examGroup, false);
+  bindChipToggle(difficultyGroup, false);
   bindChipToggle(interestGroup, true);
   genRatioInput.addEventListener("input", function () {
     genRatioValue.innerHTML = genRatioInput.value + "<small> %</small>";
@@ -265,6 +278,8 @@
     var interests = getSelectedValues(interestGroup);
     if (!interests.length) { showToast("至少保留一个兴趣话题"); return; }
     var ratio = genRatioInput.value;
+    var difficulty = getSelectedValues(difficultyGroup)[0];
+    if (!difficulty) { showToast("请先选择背词难度"); return; }
 
     saveBtn.disabled = true;
     saveBtn.textContent = "保存中…";
@@ -274,6 +289,7 @@
         daily_new: Number(dailyNewInput.value),
         interests: interests,
         gen_ratio: Number(ratio),
+        study_difficulty: difficulty,
       });
       if (res.code === 0) {
         showToast("已保存");
@@ -316,6 +332,7 @@
     var user = window.DB.user;
     setChipSelected(examGroup, EXAMS.indexOf(user.exam) !== -1 ? user.exam : "cet4", false);
     setChipSelected(interestGroup, user.interests, true);
+    setChipSelected(difficultyGroup, user.studyDifficulty || "easy", false);
     var ratio = user.genRatio !== undefined ? user.genRatio : 50;
     genRatioInput.value = ratio;
     genRatioValue.innerHTML = ratio + "<small> %</small>";

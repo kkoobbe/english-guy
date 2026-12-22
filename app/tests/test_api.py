@@ -382,6 +382,44 @@ def test_gen_ratio():
     assert client.get("/api/state").json()["gen_ratio"] == 100
 
 
+# ---------- 背词难度 ----------
+def test_study_difficulty():
+    assert client.get("/api/state").json()["study_difficulty"] == "easy"     # 默认值
+
+    res = client.post("/api/profile", json={"study_difficulty": "medium"})
+    assert res.status_code == 200 and res.json() == {"ok": True}
+    assert client.get("/api/state").json()["study_difficulty"] == "medium"
+
+    for value in ("hard", "easy"):
+        client.post("/api/profile", json={"study_difficulty": value})
+        assert client.get("/api/state").json()["study_difficulty"] == value
+
+
+def test_profile_partial_submit_keeps_other_preferences():
+    client.post("/api/profile", json={"exam": "ielts", "industry": "education", "interests": "ai,chips", "daily_new": 5})
+    client.post("/api/profile", json={"study_difficulty": "hard"})
+    client.post("/api/profile", json={"gen_ratio": 20})
+    state = client.get("/api/state").json()
+    user = state["user"]
+    assert (user["exam"], user["industry"], user["interests"], user["daily_new"]) == ("ielts", "education", "ai,chips", 5)
+    assert (state["study_difficulty"], state["gen_ratio"]) == ("hard", 20)
+
+
+def test_study_difficulty_invalid_saves_nothing():
+    before = client.get("/api/state").json()
+    res = client.post("/api/profile", json={
+        "study_difficulty": "impossible", "exam": "toefl", "daily_new": 12, "gen_ratio": 80,
+    })
+    assert res.status_code == 500 and "error" in res.json()
+    after = client.get("/api/state").json()
+    assert after["study_difficulty"] == before["study_difficulty"]
+    assert after["user"] == before["user"]
+    assert after["gen_ratio"] == before["gen_ratio"]
+    # 超出范围的来源比例仍按 50 保存，难度不受影响
+    client.post("/api/profile", json={"gen_ratio": 101})
+    assert client.get("/api/state").json()["study_difficulty"] == before["study_difficulty"]
+
+
 # ---------- 模型功能：用假的模型调用代替真实请求，不访问网络 ----------
 def _counting(fake):
     """包一层计数器，记录模型函数被调用了多少次。"""
