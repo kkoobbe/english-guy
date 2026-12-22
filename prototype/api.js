@@ -16,7 +16,7 @@ function delay(ms) {
 
 async function request(path, options) {
   var res = await fetch(path, options);
-  if (!res.ok) throw new Error("HTTP " + res.status);
+  if (!res.ok) { var err = new Error("HTTP " + res.status); err.status = res.status; throw err; }
   return res.json();
 }
 
@@ -49,7 +49,7 @@ async function mustBackend(run, message) {
     return { code: 0, data: await run() };
   } catch (err) {
     console.warn("[api.js] 后端不可用，操作未生效：" + (err.message || err));
-    return { code: -1, message: message || BACKEND_DOWN };
+    return { code: -1, message: err && err.status === 503 ? MODEL_DOWN : (message || BACKEND_DOWN) };
   }
 }
 
@@ -715,4 +715,109 @@ Object.assign(window.API, {
   discussionOpener,
   recognizeSpeech,
   fetchWeaknessAnalysis,
+});
+
+// ---------- 我的书：上传 PDF、读书标注 ----------
+var BOOK_COLORS = ["yellow", "green", "blue", "red"];
+
+// GET /api/mybooks → { books: [...] }
+async function fetchMyBooks() {
+  return mustBackend(async function () { return (await request("/api/mybooks")).books || []; });
+}
+
+// POST /api/mybooks（请求体是文件内容）→ 书的信息；被拒绝时 message 是原因，不保存文件
+async function uploadBook(file) {
+  if (DATA_SOURCE === "demo") return { code: 1, message: "演示模式不支持上传" };
+  try {
+    var res = await fetch("/api/mybooks", {
+      method: "POST",
+      headers: { "Content-Type": "application/pdf", "X-Filename": encodeURIComponent(file.name) },
+      body: file,
+    });
+    var body = await res.json().catch(function () { return {}; });
+    if (!res.ok) return { code: -1, message: res.status === 400 && body.error ? body.error : BACKEND_DOWN };
+    return { code: 0, data: body };
+  } catch (err) {
+    return { code: -1, message: BACKEND_DOWN };
+  }
+}
+
+async function fetchMyBook(id) { return mustBackend(function () { return request("/api/mybooks/" + id); }); }
+// GET /api/mybooks/{id}/pages?from=&to= → { pages: [{ page_no, text }] }
+async function fetchBookPages(id, from, to) {
+  return mustBackend(function () { return request("/api/mybooks/" + id + "/pages?from=" + from + "&to=" + to); });
+}
+async function deleteMyBook(id) { return mustBackend(function () { return request("/api/mybooks/" + id, { method: "DELETE" }); }); }
+// mark: { kind: highlight, page_no, start, end, color, note, text }
+async function addBookMark(id, mark) { return mustBackend(function () { return post("/api/mybooks/" + id + "/marks", mark); }); }
+// patch: { color?, note? }，没传的项保持不变
+async function updateBookMark(id, markId, patch) {
+  return mustBackend(function () {
+    return request("/api/mybooks/" + id + "/marks/" + markId, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch || {}),
+    });
+  });
+}
+async function deleteBookMark(id, markId) {
+  return mustBackend(function () { return request("/api/mybooks/" + id + "/marks/" + markId, { method: "DELETE" }); });
+}
+async function saveBookPosition(id, pageNo) {
+  return mustBackend(function () { return request("/api/mybooks/" + id + "/position", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ page_no: pageNo }),
+  }); });
+}
+async function fetchBookWords(id) {
+  return mustBackend(async function () { return (await request("/api/mybooks/" + id + "/words")).words || []; });
+}
+// ---------- 收藏夹：把读书时选中的单词、词组、句子分类收藏 ----------
+// GET /api/collections → { collections: [{ id, name, is_default, item_count }] }
+async function fetchCollections() {
+  return mustBackend(async function () { return (await request("/api/collections")).collections || []; });
+}
+// 新建收藏夹；名称重复或不合法时提示「已经有同名收藏夹」
+async function createCollection(name) {
+  return mustBackend(function () { return post("/api/collections", { name: name }); }, "名称不能为空，也不能超过 40 个字");
+}
+async function deleteCollection(id) {
+  return mustBackend(function () { return request("/api/collections/" + id, { method: "DELETE" }); });
+}
+// GET /api/collections/{id}/items → { items: [{ id, kind, text, meaning, sentence, book_title, page_no, mark_id, book_exists }] }
+async function fetchCollectionItems(id) {
+  return mustBackend(async function () { return (await request("/api/collections/" + id + "/items")).items || []; });
+}
+// item: { text, book_id, page_no, start, end, meaning? }；meaning 是翻译卡片里已经翻译好的结果，传了就不再调用模型
+async function addCollectionItem(collectionId, item) {
+  return mustBackend(function () { return post("/api/collections/" + collectionId + "/items", item); });
+}
+async function deleteCollectionItem(itemId) {
+  return mustBackend(function () { return request("/api/collections/items/" + itemId, { method: "DELETE" }); });
+}
+
+Object.assign(window.API, {
+  fetchCollections,
+  createCollection,
+  deleteCollection,
+  fetchCollectionItems,
+  addCollectionItem,
+  deleteCollectionItem,
+});
+// 把读书时选中的词加入背词。extra: { phonetic, pos, meaning, sentence }，词库里没有这个词时用模型给的解释
+async function addWordToStudy(word, bookId, extra) {
+  return mustBackend(function () {
+    return post("/api/word/study", Object.assign({ word: word, book_id: bookId }, extra || {}));
+  });
+}
+
+Object.assign(window.API, {
+  fetchMyBooks,
+  uploadBook,
+  fetchMyBook,
+  fetchBookPages,
+  deleteMyBook,
+  addBookMark,
+  updateBookMark,
+  deleteBookMark,
+  saveBookPosition,
+  fetchBookWords,
+  addWordToStudy,
 });

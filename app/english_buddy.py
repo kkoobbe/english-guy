@@ -33,6 +33,9 @@ import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 
+import pdfplumber
+import pypdf
+
 import db
 import llm
 
@@ -1061,6 +1064,473 @@ def save_study_difficulty(value) -> None:
     if value not in STUDY_DIFFICULTIES:
         raise ValueError("invalid study_difficulty")
     db.set_setting(1, "study_difficulty", value)
+
+
+# --------------------------------------------------------------------------
+# 上传的书：解析 PDF、读书、标注、加入背词
+# --------------------------------------------------------------------------
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 仓库根目录
+BOOK_DIR = os.path.join(ROOT, "data", "books")                      # 上传的 PDF 保存在这里，不进仓库
+MAX_BOOK_BYTES = 50 * 1024 * 1024                                   # 最大 50 MB
+BOOK_COLORS = ("yellow", "green", "blue", "red")
+MARK_KINDS = ("highlight", "excerpt")
+MAX_MARK_TEXT = 2000
+MAX_SENTENCE = 500
+MAX_PAGE_RANGE = 300
+_PAGE_NO = re.compile(r"[\d\s\-–—.]*")            # 只有页码的行
+_HAS_TEXT = re.compile(r"[A-Za-z0-9]")
+_PARSE_LOCK = threading.Lock()                   # 一次只解析一本书，避免同时读多个大文件
+
+
+class BookError(Exception):
+    """不支持这本书。提示信息是给使用者看的原因。"""
+
+
+def _merge_small_caps(rows, body) -> None:
+    """处理章节开头的大号首字母那一行：首字母单独一行，后面几个小型大写字母又各成一行。
+
+    例如「T」「H」+「E PSYCHOLOGIST ARY」+「G Klein once told me …」原意是 The psychologist Gary Klein …。
+    做法是把这一行的字符按横坐标重新排好再组词：小型大写字母恢复成小写，第一个词只保留首字母大写。
+    只有在首字母所在行里确实有字号明显小于正文的字符时才处理，避免误伤普通的首字母缩写。
+    """
+    for cap in list(rows):
+        text = cap["text"].strip()
+        if len(text) != 1 or not text.isupper() or not cap.get("chars"):
+            continue
+        group = [cap] + [o for o in rows if o is not cap and o["top"] < cap["bottom"] and o["bottom"] > cap["top"]]
+        if not any(c["size"] < body * 0.5 for o in group for c in o.get("chars", [])):
+            continue
+        chars = sorted((c for o in group for c in o["chars"]), key=lambda c: c["x0"])
+        words, cur, prev = [], "", None
+        for c in chars:
+            if c["text"].isspace():
+                continue
+            # 间距明显大于字号的十分之一时，视为词与词之间的空格
+            if cur and c["x0"] - prev["x1"] > 0.12 * min(c["size"], prev["size"]):
+                words.append(cur)
+                cur = ""
+            cur += c["text"] if c["size"] >= body * 0.5 else c["text"].lower()
+            prev = c
+        if cur:
+            words.append(cur)
+        normal = next((o for o in group if o is not cap and not all(c["size"] < body * 0.5 for c in o["chars"])), cap)
+        # 第一个词只保留首字母大写（TE → The），其余小型大写字母已经是小写
+        words[0] = words[0][:1].upper() + words[0][1:].lower()
+        line = {**normal, "text": " ".join(words), "x0": min(o["x0"] for o in group), "chars": [], "drop_cap": True}
+        nxt = next((o for o in rows if o["top"] >= line["bottom"]), None)
+        for o in group:
+            rows.remove(o)
+        rows.insert(rows.index(nxt) if nxt else len(rows), line)
+        break
+
+
+def clean_lines(lines) -> str:
+    """把一页的文字行合并成段落，段落之间用空行分隔（设计 D3）。
+
+    lines 是 pdfplumber 的 extract_text_lines() 结果，每行带 text、x0、x1、top、bottom。
+    """
+    rows = [l for l in lines
+            if (l.get("text") or "").strip() and _HAS_TEXT.search(l["text"])
+            and not _PAGE_NO.fullmatch(l["text"].strip())]
+    if not rows:
+        return ""
+
+    def tidy(l):
+        return re.sub(r"\s+", " ", l["text"]).strip()
+
+    sizes = sorted(c["size"] for l in rows for c in l.get("chars", []))
+    _merge_small_caps(rows, sizes[len(sizes) // 2] if sizes else 0)
+
+    # 规则 2：单独一行的大写字母是被拆开的首字母，接回下一行
+    merged = []
+    i = 0
+    while i < len(rows):
+        t = tidy(rows[i])
+        nxt = tidy(rows[i + 1]) if i + 1 < len(rows) else ""
+        # 下一行开头的连续大写字母（如 FTER）是首字母后面的部分，恢复成小写
+        caps = re.match(r"[A-Z]{2,}", nxt)
+        if len(t) == 1 and t.isupper() and caps:
+            rows[i + 1]["text"] = t + caps.group().lower() + nxt[len(caps.group()):]
+            i += 1
+            continue
+        merged.append(rows[i])
+        i += 1
+
+    # 正文左边界取最常见的起始位置（次数相同时取靠左的）；正文宽度取起始位置在这一列的行的八成分位
+    lefts = [round(l["x0"]) for l in merged]
+    best = max(lefts, key=lambda x: (lefts.count(x), -x))
+    body_x0 = best
+    widths = sorted(l["x1"] - body_x0 for l in merged if l["x0"] < body_x0 + 4)
+    body_w = widths[min(len(widths) - 1, int(len(widths) * 0.8))] if widths else 0
+    gaps = sorted(merged[k + 1]["top"] - merged[k]["bottom"] for k in range(len(merged) - 1))
+    gap = gaps[len(gaps) // 2] if gaps else 0
+
+    paras, cur, prev = [], "", None
+    for l in merged:
+        t = tidy(l)
+        # 规则 4：缩进、上一行明显偏短、行距变大，都表示新的一段
+        # （首字母那一行为了给大号首字母让位会整体上移，和下一行的间距偏大，不看行距）
+        new_para = bool(cur) and (
+            l["x0"] > body_x0 + 6
+            or (body_w > 0 and prev["x1"] < body_x0 + body_w * 0.8)
+            or (not prev.get("drop_cap") and l["top"] - prev["bottom"] > max(gap, 0) * 1.6 + 2))
+        if new_para:
+            paras.append(cur)
+            cur = t
+        elif not cur:
+            cur = t
+        # 规则 3：行尾连字符且下一行以小写字母开头，是同一个词被拆开
+        elif cur.endswith("-") and t[:1].islower():
+            cur = cur[:-1] + t
+        elif cur.endswith("—"):
+            cur = cur + t
+        else:
+            cur = cur + " " + t
+        prev = l
+    if cur:
+        paras.append(cur)
+    return "\n\n".join(paras)
+
+
+def _flatten_outline(items, reader, level=1) -> list:
+    """把 pypdf 的目录（嵌套列表）整理成 [{title, level, start_page}]，页码从 1 开始。"""
+    out = []
+    for item in items:
+        if isinstance(item, list):
+            out += _flatten_outline(item, reader, level + 1)
+            continue
+        try:
+            page = reader.get_destination_page_number(item)
+            title = re.sub(r"\s+", " ", str(item.title)).strip()
+        except Exception:
+            continue
+        if page is not None and title:
+            out.append({"title": title[:200], "level": level, "start_page": page + 1})
+    return out
+
+
+def check_pdf(data) -> dict:
+    """上传时立即检查：是不是 PDF、大小、有没有密码、有没有文字；顺便读出目录。不合格时抛出 BookError。
+
+    返回 {"page_count": 总页数, "chapters": 目录}。
+    """
+    if not isinstance(data, (bytes, bytearray)) or not bytes(data).startswith(b"%PDF-"):
+        raise BookError("请选择 PDF 文件")
+    data = bytes(data)
+    if len(data) > MAX_BOOK_BYTES:
+        raise BookError("文件超过 50 MB")
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            raise BookError("PDF 设有打开密码，暂时不支持")
+        total = len(reader.pages)
+        if total == 0:
+            raise BookError("这个 PDF 没有页面")
+        # 抽查均匀分布的十页，都没有文字就按图片版处理
+        sample = sorted({round(i * (total - 1) / 9) for i in range(10)})
+        chars = sum(len((reader.pages[i].extract_text() or "").strip()) for i in sample)
+        if chars < 20:
+            raise BookError("这本书是图片版（没有文字层），暂时不支持")
+        return {"page_count": total, "chapters": _flatten_outline(reader.outline, reader)}
+    except BookError:
+        raise
+    except Exception:
+        raise BookError("这个 PDF 文件无法读取，可能已经损坏")
+
+
+def parse_pdf(path, progress=None) -> dict:
+    """逐页提取文字并清洗，返回 {"pages": [{page_no, text}], "page_count": 总页数}。
+
+    progress(已处理页数, 总页数) 用来汇报进度；没有文字的页不保存。
+    """
+    pages = []
+    with pdfplumber.open(path) as pdf:
+        total = len(pdf.pages)
+        for i, page in enumerate(pdf.pages, 1):
+            text = clean_lines(page.extract_text_lines())
+            if text:
+                pages.append({"page_no": i, "text": text})
+            if progress is not None:
+                progress(i, total)
+    return {"pages": pages, "page_count": total}
+
+
+def _bg_parse(book_id, chapters):
+    """后台解析一本书：成功后保存目录和页面；失败时把原因写入书的信息。"""
+    book = db.book_by_id(book_id)
+    if book is None:
+        return
+
+    def progress(done, total):
+        if done % 10 == 0 or done == total:
+            db.update_book_progress(book_id, int(done * 100 / total))
+
+    try:
+        with _PARSE_LOCK:
+            result = parse_pdf(_book_path(book["file_path"]), progress)
+    except Exception:
+        db.fail_book_parse(book_id, "解析失败，这本书可能已经损坏")
+        return
+    if not result["pages"]:
+        db.fail_book_parse(book_id, "这本书是图片版（没有文字层），暂时不支持")
+        return
+    if not chapters:
+        chapters = [{"title": "全文", "level": 1, "start_page": result["pages"][0]["page_no"]}]
+    db.finish_book_parse(book_id, chapters, result["pages"], result["page_count"])
+
+
+def _book_path(name) -> str:
+    """书的文件在磁盘上的位置：数据库里只存文件名。"""
+    return os.path.join(BOOK_DIR, name)
+
+
+def upload_book(filename, data) -> dict:
+    """保存上传的 PDF，记一本书，并在后台开始解析。不支持的书抛出 BookError，不保存文件。"""
+    info = check_pdf(data)
+    data = bytes(data)
+    title = os.path.splitext(os.path.basename((filename or "").replace("\\", "/")))[0].strip()[:200] or "未命名"
+    name = f"{int(time.time() * 1000)}{random.randint(0, 0xFFFF):04x}.pdf"
+    os.makedirs(BOOK_DIR, exist_ok=True)
+    with open(_book_path(name), "wb") as f:
+        f.write(data)
+    book_id = db.add_book(1, title, name, _now())
+    threading.Thread(target=_bg_parse, args=(book_id, info["chapters"]), daemon=True).start()
+    return {**db.book_by_id(book_id), "excerpt_count": 0, "word_count": 0}
+
+
+def my_books() -> list:
+    return db.list_books(1)
+
+
+def get_my_book(book_id):
+    """书的信息，带目录、标注、生词数和阅读位置；书不存在时返回 None。"""
+    book = db.book_by_id(book_id)
+    if book is None:
+        return None
+    return {**book, "chapters": db.book_chapters(book_id), "marks": db.book_marks(1, book_id),
+            "word_count": len(db.book_words(1, book_id))}
+
+
+def get_book_pages(book_id, start, end) -> list | None:
+    """起始页码之间的页面文字；书不存在时返回 None。"""
+    if db.book_by_id(book_id) is None:
+        return None
+    start, end = int(start), int(end)
+    if start < 1 or end < start or end - start >= MAX_PAGE_RANGE:
+        raise _bad_request()
+    return db.book_pages(book_id, start, end)
+
+
+def _check_color(color) -> None:
+    if color is not None and color not in BOOK_COLORS:
+        raise _bad_request()
+
+
+def add_mark(book_id, kind, page_no, start, end, color, note, text) -> dict:
+    """新增高亮或收藏的句子。起止位置以这一页清洗后的文字为准，文字对不上时按请求不合法处理。"""
+    book = db.book_by_id(book_id)
+    if book is None:
+        raise LookupError("not found")
+    if kind not in MARK_KINDS:
+        raise _bad_request()
+    _check_color(color)
+    note, text = (note or "").strip(), (text or "").strip()
+    try:
+        page_no, start, end = int(page_no), int(start), int(end)
+    except (TypeError, ValueError):
+        raise _bad_request()
+    page_text = db.book_page_text(book_id, page_no) if page_no >= 1 else None
+    if (page_text is None or start < 0 or end <= start or end > len(page_text) or not text
+            or len(text) > MAX_MARK_TEXT or len(note) > MAX_MARK_TEXT):
+        raise _bad_request()
+    squash = lambda s: re.sub(r"\s+", "", s)
+    if squash(text) != squash(page_text[start:end]):
+        raise _bad_request()
+    return db.add_book_mark(1, book_id, kind, page_no, start, end, color, note, text,
+                            book["title"], _now())
+
+
+def update_mark(book_id, mark_id, color, note) -> bool:
+    """修改颜色或笔记；传 None 的项保持不变。书不存在时返回 False。"""
+    if db.book_by_id(book_id) is None:
+        return False
+    _check_color(color)
+    if note is not None and len(note) > MAX_MARK_TEXT:
+        raise _bad_request()
+    return db.update_book_mark(1, mark_id, color, note)
+
+
+def delete_mark(book_id, mark_id) -> bool:
+    if db.book_by_id(book_id) is None:
+        return False
+    return db.delete_book_mark(1, mark_id)
+
+
+def save_position(book_id, page_no) -> bool:
+    """记住读到了第几页；书不存在时返回 False。"""
+    page_no = int(page_no)
+    if page_no < 1:
+        raise _bad_request()
+    return db.save_book_position(1, book_id, page_no)
+
+
+def book_word_list(book_id) -> list | None:
+    if db.book_by_id(book_id) is None:
+        return None
+    return db.book_words(1, book_id)
+
+
+def delete_my_book(book_id) -> bool:
+    """删除一本书和它的文件。收藏的内容保留，由数据库层处理。"""
+    path = db.delete_book(1, book_id)
+    if path is None:
+        return False
+    try:
+        os.remove(_book_path(path))
+    except OSError:
+        pass
+    return True
+
+
+def study_word(form, book_id=None, fields=None, sentence="") -> dict:
+    """把读书时选中的词加入背词（设计 D5）。
+
+    词库里有的词直接用已有的编号；没有时用模型给的解释写入词库（来源 reader）。调用模型在事务之外。
+    返回 {"word_id": 词号, "already": 是否已经在背词队列里, "created": 是否新写入了词库}。
+    """
+    w = normalise_form(form or "")[:40]
+    if not _WORD_SHAPE.fullmatch(w):
+        raise _bad_request()
+    if book_id is not None and db.book_by_id(book_id) is None:
+        raise LookupError("not found")
+    head = Lemmatizer(db.word_forms()).lemma(w)
+    fields = fields or None
+    if db.word_by_head(head) is None:
+        if fields is None or not (fields.get("meaning") or "").strip():
+            answer = explain_word(w)                     # 事务外调用模型；模型不可用时抛出 llm.ModelError
+            if not answer.get("found"):
+                raise _bad_request()
+            fields = {"phonetic": answer.get("phonetic") or "", "pos": answer.get("pos") or "",
+                      "meaning": answer.get("meaning") or ""}
+            candidate = normalise_form(answer.get("head") or "")
+            head = candidate if _WORD_SHAPE.fullmatch(candidate) else w
+    result = db.add_study_word(1, book_id, head, fields, (sentence or "").strip()[:MAX_SENTENCE], _now(),
+                               date.today().isoformat())
+    return {"ok": True, "word_id": result["word_id"], "already": result["already"], "created": result["created"]}
+
+
+# --------------------------------------------------------------------------
+# 收藏夹：把读书时选中的单词、词组、句子分类收藏
+# --------------------------------------------------------------------------
+COLLECTION_NAME_MAX = 40
+MAX_ITEM_TEXT = 1000            # 收藏的文字、释义最多这么多字符
+MAX_ITEM_SENTENCE = 400         # 原句最多保存这么多字符
+_ITEM_WORD = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+_ITEM_PHRASE = re.compile(r"[A-Za-z][A-Za-z'\-]*(?:\s+[A-Za-z][A-Za-z'\-]*){1,5}")
+
+
+def collection_kind(text) -> str:
+    """按文字的形状判断：word 是 1 个英文单词，phrase 是 2 到 6 个英文单词、不超过 60 个字符，其余是 sentence。"""
+    t = text.strip()
+    if _ITEM_WORD.fullmatch(t):
+        return "word"
+    if len(t) <= 60 and _ITEM_PHRASE.fullmatch(t):
+        return "phrase"
+    return "sentence"
+
+
+def _item_meaning(kind, text, sentence) -> str:
+    """单词优先用词库里的释义，词库里没有时和词组一起由模型生成。调用模型在事务之外；模型不可用时抛出 llm.ModelError。"""
+    if kind == "word":
+        head = Lemmatizer(db.word_forms()).lemma(normalise_form(text)[:40])
+        row = db.word_by_head(head)
+        if row is not None:
+            return row.meaning or ""
+        answer = explain_word(text)
+        return (answer.get("meaning") or "") if answer.get("found") else ""
+    return llm.explain_phrase(text, sentence)["meaning"]
+
+
+def _item_sentence(page_text, start) -> str:
+    """收藏的内容所在的段落（段落之间用空行分隔），作为原句。"""
+    pos = 0
+    for para in page_text.split("\n\n"):
+        if pos <= start < pos + len(para):
+            return para[:MAX_ITEM_SENTENCE]
+        pos += len(para) + 2
+    return ""
+
+
+def collection_list() -> list:
+    """收藏夹列表；第一次使用时自动有「默认收藏夹」。"""
+    db.get_or_create_default_collection(1, _now())
+    return db.collections(1)
+
+
+def create_collection(name) -> dict:
+    """新建收藏夹，名称 1 到 40 个字符；名称重复时抛出 ValueError("name taken")。"""
+    n = (name or "").strip()
+    if not n or len(n) > COLLECTION_NAME_MAX:
+        raise _bad_request()
+    db.get_or_create_default_collection(1, _now())
+    row = db.add_collection(1, n, _now())
+    if row is None:
+        raise ValueError("name taken")
+    return {**row, "item_count": 0}
+
+
+def delete_collection(collection_id) -> None:
+    """删除收藏夹和里面的全部内容。默认收藏夹不能删除；不存在时抛出 LookupError。"""
+    result = db.delete_collection(1, collection_id)
+    if result == "missing":
+        raise LookupError("not found")
+    if result == "default":
+        raise _bad_request()
+
+
+def collection_items(collection_id) -> list:
+    """某个收藏夹的内容，新的在前，每条带 book_exists（原书是否还在）。"""
+    if db.collection_by_id(1, collection_id) is None:
+        raise LookupError("not found")
+    rows = db.collection_items(1, collection_id)
+    alive = db.existing_book_ids({r["book_id"] for r in rows if r["book_id"] is not None})
+    return [{**r, "book_exists": r["book_id"] in alive} for r in rows]
+
+
+def delete_collection_item(item_id) -> None:
+    """删除一条收藏内容和它在书里的虚线标注；不存在时抛出 LookupError。"""
+    if not db.delete_collection_item(1, item_id):
+        raise LookupError("not found")
+
+
+def save_collection_item(collection_id, form) -> dict:
+    """收藏一条内容到收藏夹，返回 {"already": 是否之前已收藏, "item": 这条内容}。
+
+    form 是 {text, book_id, page_no, start, end, meaning}：起止位置以这一页清洗后的文字为准；meaning 可选（翻译卡片里
+    已经翻译好的结果，传了就不再调用模型）。kind 和原句由这里确定；释义按设计 D3 生成，调用模型在事务之外。
+    书或收藏夹不存在抛出 LookupError，文字不合法抛出 ValueError，模型不可用抛出 llm.ModelError。
+    """
+    try:
+        book_id, page_no, start, end = int(form["book_id"]), int(form["page_no"]), int(form["start"]), int(form["end"])
+    except (KeyError, TypeError, ValueError):
+        raise _bad_request()
+    book = db.book_by_id(book_id)
+    if book is None or db.collection_by_id(1, collection_id) is None:
+        raise LookupError("not found")
+    text, meaning = (form.get("text") or "").strip(), (form.get("meaning") or "").strip()
+    if not text or len(text) > MAX_ITEM_TEXT or len(meaning) > MAX_ITEM_TEXT:
+        raise _bad_request()
+    page_text = db.book_page_text(book_id, page_no) if page_no >= 1 else None
+    squash = lambda s: re.sub(r"\s+", "", s)
+    if page_text is None or start < 0 or end <= start or end > len(page_text) or squash(text) != squash(page_text[start:end]):
+        raise _bad_request()
+    kind = collection_kind(text)
+    sentence = _item_sentence(page_text, start)
+    if not meaning and kind != "sentence":       # 事务外调用模型
+        meaning = _item_meaning(kind, text, sentence)
+    result = db.add_collection_item(1, collection_id, kind, text, meaning, sentence, book_id, book["title"],
+                                    page_no, start, end, _now(), with_mark=kind == "sentence")
+    return {"ok": True, "already": result["already"], "item": result["item"]}
 
 
 def main():

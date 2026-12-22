@@ -72,3 +72,51 @@ __all__ += [
     "save_exercise_set", "set_article_favorite", "set_due_today", "set_setting",
     "skip_articles", "word_by_id",
 ]
+
+from .models import Book, BookChapter, BookHighlight, BookPage, BookWord
+from .queries import (
+    add_book,
+    add_book_mark,
+    add_study_word,
+    book_by_id,
+    book_chapters,
+    book_marks,
+    book_pages,
+    book_page_text,
+    book_words,
+    delete_book,
+    delete_book_mark,
+    existing_book_ids,
+    fail_book_parse,
+    finish_book_parse,
+    list_books,
+    save_book_position,
+    update_book_mark,
+    update_book_progress,
+)
+
+__all__ += [
+    "Book", "BookChapter", "BookHighlight", "BookPage", "BookWord",
+    "add_book", "add_book_mark", "add_study_word", "book_by_id", "book_chapters", "book_marks",
+    "book_pages", "book_page_text", "book_words", "delete_book", "delete_book_mark", "existing_book_ids",
+    "fail_book_parse", "finish_book_parse", "list_books", "save_book_position",
+    "update_book_mark", "update_book_progress",
+]
+
+from .models import Collection, CollectionItem
+from .queries import (
+    add_collection,
+    add_collection_item,
+    collection_by_id,
+    collection_items,
+    collections,
+    delete_collection,
+    delete_collection_item,
+    get_or_create_default_collection,
+)
+
+__all__ += [
+    "Collection", "CollectionItem",
+    "add_collection", "add_collection_item", "collection_by_id", "collection_items", "collections",
+    "delete_collection", "delete_collection_item", "get_or_create_default_collection",
+]

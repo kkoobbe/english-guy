@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>收藏夹 · English Guy</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="articles">
+<aside class="app-nav">
+  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>English Guy</div>
+  <a class="nav-item" data-nav="deck" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>今日学习</a>
+  <a class="nav-item" data-nav="vocab" href="vocab.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>词库</a>
+  <a class="nav-item" data-nav="articles" href="articles.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>推荐阅读</a>
+  <a class="nav-item" data-nav="stats" href="stats.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></svg>学习复盘</a>
+  <a class="nav-item" data-nav="settings" href="settings.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>个性</a>
+  <div class="nav-foot">原型 · 数据为演示用</div>
+</aside>
+<main class="app-content">
+  <div class="page-inner">
+    <h1 class="page-title reveal">我的收藏夹</h1>
+    <p class="page-sub reveal" style="animation-delay:60ms">读书时选中单词、词组或句子，点「收藏」放进收藏夹；这里可以查看释义、回到原文或删除。</p>
+    <div class="cl-layout reveal" style="animation-delay:100ms">
+      <aside class="card cl-side" aria-label="收藏夹列表">
+        <div class="bk-toc-title">收藏夹</div>
+        <div id="cl-list"></div>
+        <form id="cl-new" class="bk-pick-new">
+          <input id="cl-name" maxlength="40" placeholder="新收藏夹的名称" aria-label="新收藏夹的名称">
+          <button class="btn btn-primary" type="submit">新建</button>
+        </form>
+      </aside>
+      <section class="card cl-main">
+        <div class="cl-head"><h2 id="cl-title">收藏夹</h2><span class="cl-count" id="cl-count"></span></div>
+        <div id="cl-items"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="mock.js"></script>
+<script src="api.js"></script>
+<script src="nav-active.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var params = new URLSearchParams(location.search);
+  var KIND_NAMES = { word: "单词", phrase: "词组", sentence: "句子" };
+  var state = { list: [], current: 0, seq: 0 };   // seq 用来丢弃过期请求的结果
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  }
+
+  function current() {
+    return state.list.filter(function (c) { return c.id === state.current; })[0] || null;
+  }
+
+  // ---------- 加载：target 是加载完成后要打开的收藏夹 ----------
+  function load(target) {
+    return API.fetchCollections().then(function (res) {
+      if (res.code !== 0) {
+        $("cl-list").innerHTML = '<p class="bk-empty">后端未启动，暂时看不到收藏夹。</p>';
+        $("cl-items").innerHTML = '<p class="bk-empty">请先启动后端，再刷新这一页。</p>';
+        return;
+      }
+      state.list = res.data || [];
+      var exists = function (id) { return state.list.some(function (c) { return c.id === id; }); };
+      var want = Number(params.get("id")) || 0;
+      var id = target && exists(target) ? target : state.current && exists(state.current) ? state.current
+        : want && exists(want) ? want : state.list.length ? state.list[0].id : 0;
+      open(id);
+    });
+  }
+
+  // ---------- 左侧：收藏夹列表 ----------
+  function renderList() {
+    $("cl-list").innerHTML = state.list.map(function (c) {
+      return '<div class="cl-folder' + (c.id === state.current ? " is-current" : "") + '" data-id="' + c.id +
+        '" role="button" tabindex="0" aria-pressed="' + (c.id === state.current) + '">' +
+        '<span class="cl-folder-name">' + esc(c.name) + "</span>" +
+        '<span class="cl-folder-count">' + c.item_count + "</span>" +
+        (c.is_default ? "" : '<span class="cl-folder-del" data-id="' + c.id + '" role="button" tabindex="0" title="删除这个收藏夹" aria-label="删除「' +
+          esc(c.name) + '」"></span>') + "</div>";
+    }).join("");
+    $("cl-list").querySelectorAll(".cl-folder").forEach(function (el) {
+      var go = function () { open(Number(el.dataset.id)); };
+      el.addEventListener("click", function (e) {
+        if (e.target.closest(".cl-folder-del")) return;
+        go();
+      });
+      el.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); }
+      });
+    });
+    $("cl-list").querySelectorAll(".cl-folder-del").forEach(function (el) {
+      var remove = function (e) { e.stopPropagation(); removeCollection(Number(el.dataset.id)); };
+      el.addEventListener("click", remove);
+      el.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); remove(e); } });
+    });
+  }
+
+  // 删除收藏夹：里面的内容会一起删除，所以先确认
+  async function removeCollection(id) {
+    var c = state.list.filter(function (x) { return x.id === id; })[0];
+    if (!c) return;
+    var msg = "删除后，「" + c.name + "」和里面的 " + c.item_count + " 条内容会一起删除，书里对应的虚线标注也会消失，无法恢复。" +
+      "确定删除这个收藏夹吗？";
+    if (!window.confirm(msg)) return;
+    var res = await API.deleteCollection(id);
+    if (res.code !== 0) { showToast(res.message || "删除失败"); return; }
+    state.current = 0;
+    showToast("已删除");
+    load();
+  }
+
+  // ---------- 新建 ----------
+  $("cl-new").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var name = $("cl-name").value.trim();
+    if (!name) { showToast("请输入收藏夹的名称"); return; }
+    var res = await API.createCollection(name);
+    if (res.code !== 0) { showToast("已经有同名收藏夹"); return; }
+    $("cl-name").value = "";
+    showToast("已创建");
+    state.current = res.data.id;
+    load(res.data.id);
+  });
+
+  // ---------- 右侧：某个收藏夹的内容 ----------
+  function open(id) {
+    state.current = id;
+    renderList();
+    var c = current();
+    $("cl-title").textContent = c ? c.name : "收藏夹";
+    $("cl-count").textContent = "";
+    if (!c) {
+      $("cl-items").innerHTML = '<p class="bk-empty">还没有收藏夹。在左边输入名称，点「新建」。</p>';
+      return;
+    }
+    var seq = ++state.seq;
+    $("cl-items").innerHTML = '<div class="bk-loading">加载中…</div>';
+    API.fetchCollectionItems(id).then(function (res) {
+      if (seq !== state.seq) return;                // 已经切到别的收藏夹
+      if (res.code !== 0) {
+        $("cl-items").innerHTML = '<p class="bk-empty">' + esc(res.message || "加载失败") + "</p>";
+        return;
+      }
+      renderItems(res.data || []);
+    });
+  }
+
+  function renderItems(list) {
+    var c = current();
+    $("cl-count").textContent = list.length + " 条";
+    if (!list.length) {
+      $("cl-items").innerHTML = '<p class="bk-empty">这个收藏夹还是空的。读书时选中文字，点「收藏」。</p>';
+      return;
+    }
+    $("cl-items").innerHTML = list.map(function (it) {
+      var tools = (it.meaning ? '<button class="btn btn-ghost cl-meaning-btn">释义</button>' : "") +
+        '<button class="btn btn-ghost cl-del" title="删除这条内容">删除</button>';
+      var source = it.book_exists
+        ? '<a href="book.html?id=' + it.book_id + "&page=" + it.page_no + (it.mark_id ? "&mark=" + it.mark_id : "") +
+          '" title="回到书里的位置">' + esc(it.book_title || "原书") + " · 第 " + it.page_no + " 页</a>"
+        : '<span class="cl-gone">' + esc(it.book_title || "原书") + " · 原书已删除</span>";
+      return '<article class="cl-item" data-id="' + it.id + '">' +
+        '<div class="cl-item-top"><span class="tag cl-kind">' + (KIND_NAMES[it.kind] || "内容") + "</span>" +
+          '<span class="cl-text">' + esc(it.text) + "</span>" +
+          '<span class="cl-tools">' + tools + "</span></div>" +
+        (it.meaning ? '<div class="cl-meaning" hidden>' + esc(it.meaning) + "</div>" : "") +
+        (it.kind !== "sentence" && it.sentence && it.sentence !== it.text ? '<p class="cl-sentence">' + esc(it.sentence) + "</p>" : "") +
+        '<div class="cl-source">' + source + "</div></article>";
+    }).join("");
+    $("cl-items").querySelectorAll(".cl-item").forEach(function (el) {
+      var meaningBtn = el.querySelector(".cl-meaning-btn");
+      if (meaningBtn) {
+        meaningBtn.addEventListener("click", function () {
+          var box = el.querySelector(".cl-meaning");
+          box.hidden = !box.hidden;
+        });
+      }
+      el.querySelector(".cl-del").addEventListener("click", async function () {
+        var res = await API.deleteCollectionItem(Number(el.dataset.id));
+        if (res.code !== 0) { showToast(res.message || "删除失败"); return; }
+        el.remove();
+        var n = $("cl-items").querySelectorAll(".cl-item").length;
+        $("cl-count").textContent = n + " 条";
+        c.item_count = n;
+        renderList();
+        showToast("已删除");
+        if (!n) renderItems([]);
+      });
+    });
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

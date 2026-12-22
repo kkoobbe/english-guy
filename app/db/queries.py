@@ -9,10 +9,11 @@ from datetime import date, datetime
 
 import json
 
-from sqlalchemy import and_, func, insert, or_, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 
 from .models import (
-    AnswerLog, Article, ArticleStatus, ModelAnswer, SavedExerciseSet, User, UserSetting, UserWord, Word, to_dict,
+    AnswerLog, Article, ArticleStatus, Book, BookChapter, BookHighlight, BookPage, BookWord, Collection,
+    CollectionItem, ModelAnswer, SavedExerciseSet, User, UserSetting, UserWord, Word, to_dict,
 )
 from .session import Session
 
@@ -523,3 +524,319 @@ def add_model_answer(kind, input_hash, input_text, model, result, created_at) ->
             s.add(row)
             s.flush()
         return to_dict(row)
+
+
+# ---------- 上传的书 ----------
+def add_book(user_id, title, file_path, created_at) -> int:
+    """上传后先记一本书，状态是正在解析；返回书号。"""
+    with Session() as s, s.begin():
+        row = Book(user_id=user_id, title=title, file_path=file_path, status="parsing",
+                   progress=0, created_at=created_at)
+        s.add(row)
+        s.flush()
+        return row.id
+
+
+def book_by_id(book_id):
+    with Session() as s:
+        row = s.get(Book, book_id)
+        return to_dict(row) if row is not None else None
+
+
+def existing_book_ids(book_ids) -> set:
+    """返回这些书号里仍然存在的书，用来判断收藏的句子的原书是否已经删除。"""
+    if not book_ids:
+        return set()
+    with Session() as s:
+        return set(s.scalars(select(Book.id).where(Book.id.in_(list(book_ids)))))
+
+
+def update_book_progress(book_id, progress) -> None:
+    with Session() as s, s.begin():
+        s.execute(update(Book).where(Book.id == book_id).values(progress=progress))
+
+
+def fail_book_parse(book_id, error) -> None:
+    with Session() as s, s.begin():
+        s.execute(update(Book).where(Book.id == book_id).values(status="failed", error=error))
+
+
+def finish_book_parse(book_id, chapters, pages, page_count) -> None:
+    """解析完成：保存目录和每一页的文字，把状态改为可以阅读。同一本书重复解析时先清掉旧结果。"""
+    with Session() as s, s.begin():
+        for table in (BookChapter, BookPage):
+            s.execute(delete(table).where(table.book_id == book_id))
+        book = s.get(Book, book_id)
+        book.status = "ready"
+        book.progress = 100
+        book.page_count = page_count
+        for c in chapters:
+            s.add(BookChapter(book_id=book_id, title=c["title"], level=c["level"], start_page=c["start_page"]))
+        for p in pages:
+            s.add(BookPage(book_id=book_id, page_no=p["page_no"], text=p["text"]))
+
+
+def list_books(user_id) -> list:
+    """书列表，新上传的排在前面；带上每本书收藏的句子数和生词数。"""
+    with Session() as s:
+        books = s.scalars(select(Book).where(Book.user_id == user_id).order_by(Book.id.desc())).all()
+        if not books:
+            return []
+        ids = [b.id for b in books]
+        excerpts = dict(s.execute(
+            select(BookHighlight.book_id, func.count()).where(
+                BookHighlight.user_id == user_id, BookHighlight.kind == "excerpt",
+                BookHighlight.book_id.in_(ids)).group_by(BookHighlight.book_id)).all())
+        words = dict(s.execute(
+            select(BookWord.book_id, func.count()).where(
+                BookWord.user_id == user_id, BookWord.book_id.in_(ids)).group_by(BookWord.book_id)).all())
+        return [{**to_dict(b), "excerpt_count": excerpts.get(b.id, 0), "word_count": words.get(b.id, 0)}
+                for b in books]
+
+
+def save_book_position(user_id, book_id, page_no) -> bool:
+    with Session() as s, s.begin():
+        result = s.execute(update(Book).where(Book.id == book_id, Book.user_id == user_id)
+                           .values(position_page=page_no))
+        return result.rowcount > 0
+
+
+def book_chapters(book_id) -> list:
+    with Session() as s:
+        rows = s.scalars(select(BookChapter).where(BookChapter.book_id == book_id)
+                         .order_by(BookChapter.start_page, BookChapter.id)).all()
+        return [to_dict(r) for r in rows]
+
+
+def book_pages(book_id, start, end) -> list:
+    """起始页码之间的每一页的文字，按页码排序。"""
+    with Session() as s:
+        rows = s.execute(select(BookPage.page_no, BookPage.text)
+                         .where(BookPage.book_id == book_id, BookPage.page_no >= start,
+                                BookPage.page_no <= end).order_by(BookPage.page_no)).all()
+        return [{"page_no": r[0], "text": r[1]} for r in rows]
+
+
+def book_page_text(book_id, page_no) -> str | None:
+    """这一页清洗后的文字，用来检查标注的位置；这一页没有文字时返回 None。"""
+    with Session() as s:
+        return s.scalar(select(BookPage.text).where(BookPage.book_id == book_id, BookPage.page_no == page_no))
+
+
+# ---------- 读书标注：高亮和收藏的句子 ----------
+def add_book_mark(user_id, book_id, kind, page_no, start, end, color, note, text, book_title, created_at) -> dict:
+    with Session() as s, s.begin():
+        row = BookHighlight(user_id=user_id, book_id=book_id, kind=kind, page_no=page_no, start=start, end=end,
+                            color=color, note=note, text=text, book_title=book_title, created_at=created_at)
+        s.add(row)
+        s.flush()
+        return to_dict(row)
+
+
+def update_book_mark(user_id, mark_id, color, note) -> bool:
+    """修改颜色或笔记；传 None 的项保持不变。"""
+    with Session() as s, s.begin():
+        row = s.get(BookHighlight, mark_id)
+        if row is None or row.user_id != user_id:
+            return False
+        if color is not None:
+            row.color = color
+        if note is not None:
+            row.note = note
+        return True
+
+
+def delete_book_mark(user_id, mark_id) -> bool:
+    """删除一条标注；它对应的收藏内容（虚线标注）在同一事务里一起删除。"""
+    with Session() as s, s.begin():
+        result = s.execute(delete(BookHighlight).where(BookHighlight.id == mark_id,
+                                                        BookHighlight.user_id == user_id))
+        s.execute(delete(CollectionItem).where(CollectionItem.mark_id == mark_id,
+                                               CollectionItem.user_id == user_id))
+        return result.rowcount > 0
+
+
+def book_marks(user_id, book_id) -> list:
+    with Session() as s:
+        rows = s.scalars(select(BookHighlight).where(
+            BookHighlight.user_id == user_id, BookHighlight.book_id == book_id).order_by(BookHighlight.id)).all()
+        return [to_dict(r) for r in rows]
+
+
+# ---------- 书里的生词 ----------
+def add_study_word(user_id, book_id, head, fields, sentence, created_at, due) -> dict:
+    """把一个词加入背词：词库里没有时先写入词库，然后写 user_word 和 book_word，三步在同一个事务里完成。
+
+    fields 是词库里没有时写入词库用的数据（head 以外的几项）；词库里有这个词时忽略。
+    返回 {"word_id": 词号, "already": 是否已经在背词队列里, "created": 是否新写入了词库}。
+    """
+    with Session() as s, s.begin():
+        word = s.scalar(select(Word).where(func.lower(Word.head) == head.lower()))
+        created = False
+        if word is None:
+            if fields is None:
+                raise ValueError("dictionary entry needed")
+            word = Word(head=head, phonetic=fields["phonetic"], pos=fields["pos"], meaning=fields["meaning"],
+                         frq=None, exchange="", exams="", source="reader", source_version=created_at[:10])
+            s.add(word)
+            s.flush()
+            created = True
+        already = s.get(UserWord, (user_id, word.id)) is not None
+        if not already:
+            s.add(UserWord(user_id=user_id, word_id=word.id, state="new", due=due, first_learned=created_at))
+        if book_id is not None and s.get(BookWord, (book_id, word.id)) is None:
+            s.add(BookWord(book_id=book_id, word_id=word.id, user_id=user_id, sentence=sentence,
+                           created_at=created_at))
+        return {"word_id": word.id, "already": already, "created": created}
+
+
+def book_words(user_id, book_id) -> list:
+    """这本书的生词清单，带上词库里的释义和书里的原句。"""
+    with Session() as s:
+        rows = s.execute(select(BookWord.word_id, Word.head, Word.phonetic, Word.pos, Word.meaning, BookWord.sentence)
+                         .join(Word, Word.id == BookWord.word_id)
+                         .where(BookWord.user_id == user_id, BookWord.book_id == book_id)
+                         .order_by(BookWord.word_id)).all()
+        return [{"word_id": r[0], "head": r[1], "phonetic": r[2], "pos": r[3], "meaning": r[4], "sentence": r[5]}
+                for r in rows]
+
+
+def delete_book(user_id, book_id) -> str | None:
+    """删除一本书：连同它的目录、页面、高亮和生词清单；收藏的句子保留。返回文件路径，书不存在时返回 None。"""
+    with Session() as s, s.begin():
+        book = s.get(Book, book_id)
+        if book is None or book.user_id != user_id:
+            return None
+        s.execute(delete(BookWord).where(BookWord.book_id == book_id, BookWord.user_id == user_id))
+        s.execute(delete(BookHighlight).where(BookHighlight.book_id == book_id,
+                                               BookHighlight.user_id == user_id,
+                                               BookHighlight.kind != "excerpt"))
+        s.execute(delete(BookChapter).where(BookChapter.book_id == book_id))
+        s.execute(delete(BookPage).where(BookPage.book_id == book_id))
+        s.delete(book)
+        return book.file_path
+
+
+# ---------- 收藏夹 ----------
+def get_or_create_default_collection(user_id, created_at) -> dict:
+    """取使用者的默认收藏夹；还没有时创建一个。"""
+    with Session() as s, s.begin():
+        row = s.scalar(select(Collection).where(Collection.user_id == user_id, Collection.is_default.is_(True)))
+        if row is None:
+            row = Collection(user_id=user_id, name="默认收藏夹", is_default=True, created_at=created_at)
+            s.add(row)
+            s.flush()
+        return to_dict(row)
+
+
+def collections(user_id) -> list:
+    """收藏夹列表：默认收藏夹排最前，其余按创建时间从新到旧；每条带内容数量。"""
+    with Session() as s:
+        rows = s.execute(
+            select(Collection, func.count(CollectionItem.id))
+            .outerjoin(CollectionItem, CollectionItem.collection_id == Collection.id)
+            .where(Collection.user_id == user_id)
+            .group_by(Collection.id)
+            .order_by(Collection.is_default.desc(), Collection.id.desc())).all()
+        return [{**to_dict(c), "item_count": n} for c, n in rows]
+
+
+def collection_by_id(user_id, collection_id):
+    with Session() as s:
+        row = s.get(Collection, collection_id)
+        return to_dict(row) if row is not None and row.user_id == user_id else None
+
+
+def add_collection(user_id, name, created_at):
+    """新建收藏夹；同名时返回 None（唯一约束 (user_id, name) 加先查后写）。"""
+    with Session() as s, s.begin():
+        exists = s.scalar(select(Collection.id).where(Collection.user_id == user_id, Collection.name == name))
+        if exists is not None:
+            return None
+        row = Collection(user_id=user_id, name=name, is_default=False, created_at=created_at)
+        s.add(row)
+        s.flush()
+        return to_dict(row)
+
+
+def delete_collection(user_id, collection_id) -> str:
+    """删除收藏夹和里面的全部内容，返回 deleted。
+
+    内容对应的虚线标注一起删除，除非别的收藏夹里还有内容指向同一个标注。默认收藏夹返回 default，不存在返回 missing。
+    """
+    with Session() as s, s.begin():
+        row = s.get(Collection, collection_id)
+        if row is None or row.user_id != user_id:
+            return "missing"
+        if row.is_default:
+            return "default"
+        _delete_items_and_marks(s, select(CollectionItem.id).where(
+            CollectionItem.collection_id == collection_id, CollectionItem.user_id == user_id))
+        s.execute(delete(Collection).where(Collection.id == collection_id))
+        return "deleted"
+
+
+def _delete_items_and_marks(s, item_ids) -> None:
+    """删除这些收藏内容，以及只被它们使用的虚线标注。"""
+    mark_ids = set(s.scalars(select(CollectionItem.mark_id).where(
+        CollectionItem.id.in_(item_ids), CollectionItem.mark_id.isnot(None))).all())
+    s.execute(delete(CollectionItem).where(CollectionItem.id.in_(item_ids)))
+    if mark_ids:
+        still_used = set(s.scalars(select(CollectionItem.mark_id).where(CollectionItem.mark_id.in_(mark_ids))))
+        gone = list(mark_ids - still_used)
+        if gone:
+            s.execute(delete(BookHighlight).where(BookHighlight.id.in_(gone), BookHighlight.kind == "excerpt"))
+
+
+def collection_items(user_id, collection_id) -> list:
+    """某个收藏夹的内容，新的在前。"""
+    with Session() as s:
+        rows = s.scalars(select(CollectionItem).where(
+            CollectionItem.user_id == user_id, CollectionItem.collection_id == collection_id)
+            .order_by(CollectionItem.id.desc())).all()
+        return [to_dict(r) for r in rows]
+
+
+def add_collection_item(user_id, collection_id, kind, text, meaning, sentence, book_id, book_title,
+                        page_no, start, end, created_at, with_mark) -> dict:
+    """写入一条收藏内容；with_mark 为真时同时写入书里的虚线标注（收藏句子时）。
+
+    同一个收藏夹里文字和原句都相同的条目不重复保存，返回 {"already": True, "item": 已有的那条}。
+    """
+    with Session() as s, s.begin():
+        dup = s.scalar(select(CollectionItem).where(
+            CollectionItem.user_id == user_id, CollectionItem.collection_id == collection_id,
+            CollectionItem.text == text, CollectionItem.sentence == sentence))
+        if dup is not None:
+            return {"already": True, "item": to_dict(dup)}
+        mark_id = None
+        if with_mark:
+            # 同一句话之前收藏过（书里已经有虚线）时沿用那个标注，不在书里重复画一条
+            mark = s.scalar(select(BookHighlight).where(
+                BookHighlight.user_id == user_id, BookHighlight.book_id == book_id,
+                BookHighlight.kind == "excerpt", BookHighlight.page_no == page_no,
+                BookHighlight.start == start, BookHighlight.end == end))
+            if mark is None:
+                mark = BookHighlight(user_id=user_id, book_id=book_id, kind="excerpt", page_no=page_no,
+                                     start=start, end=end, color=None, note="", text=text,
+                                     book_title=book_title, created_at=created_at)
+                s.add(mark)
+                s.flush()
+            mark_id = mark.id
+        row = CollectionItem(user_id=user_id, collection_id=collection_id, kind=kind, text=text, meaning=meaning,
+                             sentence=sentence, book_id=book_id, book_title=book_title, page_no=page_no,
+                             start=start, end=end, mark_id=mark_id, created_at=created_at)
+        s.add(row)
+        s.flush()
+        return {"already": False, "item": to_dict(row)}
+
+
+def delete_collection_item(user_id, item_id) -> bool:
+    """删除一条收藏内容和它对应的虚线标注。"""
+    with Session() as s, s.begin():
+        row = s.get(CollectionItem, item_id)
+        if row is None or row.user_id != user_id:
+            return False
+        _delete_items_and_marks(s, select(CollectionItem.id).where(CollectionItem.id == item_id,
+                                                                  CollectionItem.user_id == user_id))
+        return True

@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>读书 · English Guy</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="articles">
+<aside class="app-nav">
+  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>English Guy</div>
+  <a class="nav-item" data-nav="deck" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>今日学习</a>
+  <a class="nav-item" data-nav="vocab" href="vocab.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>词库</a>
+  <a class="nav-item" data-nav="articles" href="articles.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>推荐阅读</a>
+  <a class="nav-item" data-nav="stats" href="stats.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></svg>学习复盘</a>
+  <a class="nav-item" data-nav="settings" href="settings.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>个性</a>
+  <div class="nav-foot">原型 · 数据为演示用</div>
+</aside>
+<main class="app-content">
+  <div class="page-inner">
+    <div id="page-root"></div>
+  </div>
+</main>
+<div class="bk-bar" id="bk-bar" hidden></div>
+<div class="bk-modal" id="bk-modal" hidden>
+  <div class="bk-dialog card" role="dialog" aria-modal="true">
+    <button class="bk-x" id="bk-x" aria-label="关闭">×</button>
+    <div id="bk-dialog-body"></div>
+  </div>
+</div>
+<script src="mock.js"></script>
+<script src="api.js"></script>
+<script src="nav-active.js"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var bookId = Number(params.get("id") || 0);
+  var root = document.getElementById("page-root");
+  var bar = document.getElementById("bk-bar");
+  var modal = document.getElementById("bk-modal");
+  var dialogBody = document.getElementById("bk-dialog-body");
+  var MAX_MARK = 2000;            // 一次最多选中这么多字符
+  var WORD_RE = /^[A-Za-z][A-Za-z'\-]*$/;
+
+  var state = {
+    book: null,        // 书的信息（含 chapters、marks）
+    chapter: -1,       // 当前打开的章节序号
+    cache: {},         // 章节序号 -> 这一章的页面 [{ page_no, text }]
+    sel: null,         // 当前选中的文字 { page, start, end, text }
+    model: null,      // 最近一次模型解释 { word, phonetic, pos, meaning }
+    savedPage: 0,      // 已经保存过的阅读位置
+    timer: null,
+    pollTimer: null,
+  };
+
+  function $(sel) { return document.querySelector(sel); }
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // ---------- 骨架、提示 ----------
+  function renderSkeleton() {
+    root.innerHTML = '<div class="card reveal"><div style="height:28px;width:50%;background:var(--surface-2);margin-bottom:20px"></div>' +
+      '<div style="height:14px;background:var(--surface-2);margin-bottom:12px"></div><div style="height:14px;background:var(--surface-2);margin-bottom:12px;width:90%"></div>' +
+      '<div style="height:14px;background:var(--surface-2);width:60%"></div></div>';
+  }
+
+  function renderNotice(title, text, retry) {
+    root.innerHTML = '<div class="card reveal empty-state"><h3 style="color:var(--text)">' + esc(title) + "</h3><p>" + esc(text) + "</p>" +
+      '<p style="margin-top:16px"><a class="btn btn-primary" href="articles.html">返回推荐阅读</a>' +
+      (retry ? '<button class="btn btn-ghost" id="bk-retry" style="margin-left:8px">刷新</button>' : "") + "</p></div>";
+    if (retry) $("#bk-retry").addEventListener("click", load);
+  }
+
+  function openModal(html) {
+    dialogBody.innerHTML = html;
+    modal.hidden = false;
+  }
+  function closeModal() { modal.hidden = true; }
+  $("#bk-x").addEventListener("click", closeModal);
+  modal.addEventListener("click", function (e) { if (e.target === modal) closeModal(); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") { closeModal(); hideBar(); } });
+
+  // ---------- 加载 ----------
+  function load() {
+    clearTimeout(state.pollTimer);
+    renderSkeleton();
+    if (!bookId) { renderNotice("没有指定要读的书", "请从推荐阅读页的「我的书」进入。"); return; }
+    API.fetchMyBook(bookId).then(function (res) {
+      if (res.code !== 0 || !res.data || !res.data.id) { renderNotice("后端未启动", "请先启动后端，再刷新这一页。", true); return; }
+      state.book = res.data;
+      if (state.book.status === "parsing") {
+        renderNotice("正在解析 " + state.book.progress + "%", "整本书的文字提取需要十几秒，解析完成后会自动进入。", true);
+        state.pollTimer = setTimeout(load, 2000);
+        return;
+      }
+      if (state.book.status !== "ready") {
+        renderNotice("这本书解析失败", state.book.error || "请回到推荐阅读页删除后重新上传。");
+        return;
+      }
+      renderFrame();
+    });
+  }
+
+  // ---------- 页面框架 ----------
+  function renderFrame() {
+    var b = state.book;
+    root.innerHTML =
+      '<div class="bk-top"><a class="btn btn-ghost" href="articles.html">返回我的书</a>' +
+        '<h1 class="page-title bk-title">' + esc(b.title) + "</h1>" +
+        '<div class="bk-tools"><button class="btn btn-ghost" id="bk-toc-btn" aria-expanded="false">目录</button>' +
+        '<button class="btn btn-ghost" id="bk-notes-btn" aria-expanded="false">笔记</button>' +
+        '<span class="tag" id="bk-page-no">第 ' + (b.position_page || 1) + " 页</span>" +
+        '<button class="btn btn-ghost" id="bk-words-btn">生词清单（' + (b.word_count || 0) + "）</button></div></div>" +
+      '<div class="bk-layout"><article class="bk-content card" id="bk-content"></article></div>' +
+        '<div class="bk-mask" id="bk-mask" hidden></div>' +
+        '<nav class="bk-toc card" id="bk-toc" aria-label="目录"></nav>' +
+        '<aside class="bk-notes card" id="bk-notes" aria-label="笔记"></aside>';
+    $("#bk-words-btn").addEventListener("click", openWords);
+    $("#bk-toc-btn").addEventListener("click", function () { toggleDrawer("toc"); });
+    $("#bk-notes-btn").addEventListener("click", function () { toggleDrawer("notes"); });
+    $("#bk-mask").addEventListener("click", function () { toggleDrawer(null); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") toggleDrawer(null); });
+    bindContent();
+    bindScroll();
+    var page = Number(params.get("page")) || b.position_page || 0;
+    var markId = Number(params.get("mark")) || 0;
+    state.jumpTo = params.has("page");
+    openChapter(chapterIndexFor(page || 1)).then(function () {
+      if (page) { scrollToPage(page, markId); return; }
+      // 没有指定位置时，目录最前面的几章（封面、版权页等）往往没有文字，往后找到第一章有文字的
+      var i = state.chapter;
+      while (i + 1 < (b.chapters || []).length && !(state.cache[i] || []).length) i += 1;
+      if (i !== state.chapter) openChapter(i);
+    });
+  }
+
+  function chapterIndexFor(page) {
+    var idx = 0;
+    (state.book.chapters || []).forEach(function (c, i) { if (c.start_page <= page) idx = i; });
+    return idx;
+  }
+
+  // 目录和笔记平时收起，从侧面滑出；name 为 "toc"、"notes" 或 null（全部收起）
+  function toggleDrawer(name) {
+    var open = { toc: name === "toc", notes: name === "notes" };
+    document.getElementById("bk-toc").classList.toggle("is-open", open.toc);
+    document.getElementById("bk-notes").classList.toggle("is-open", open.notes);
+    document.getElementById("bk-mask").hidden = !name;
+    $("#bk-toc-btn").setAttribute("aria-expanded", String(open.toc));
+    $("#bk-notes-btn").setAttribute("aria-expanded", String(open.notes));
+  }
+
+  function renderToc() {
+    var html = '<div class="bk-toc-title">目录</div>';
+    (state.book.chapters || []).forEach(function (c, i) {
+      html += '<a class="bk-ch' + (i === state.chapter ? " is-current" : "") + '" data-level="' + c.level + '" data-i="' + i +
+        '" href="book.html?id=' + state.book.id + "&page=" + c.start_page + '">' + esc(c.title) + "</a>";
+    });
+    var toc = $("#bk-toc");
+    toc.innerHTML = html;
+    toc.querySelectorAll(".bk-ch").forEach(function (a) {
+      a.addEventListener("click", function (e) { e.preventDefault(); toggleDrawer(null); openChapter(Number(a.dataset.i)); });
+    });
+  }
+
+  function chapterRange(i) {
+    var chs = state.book.chapters || [];
+    var from = i === 0 ? 1 : chs[i].start_page;
+    var to = i + 1 < chs.length ? chs[i + 1].start_page - 1 : (state.book.page_count || from + 300);
+    return [from, Math.min(to, from + 299)];
+  }
+
+  function openChapter(i) {
+    if (!state.book.chapters || !state.book.chapters.length) return Promise.resolve();
+    i = Math.max(0, Math.min(i, state.book.chapters.length - 1));
+    state.chapter = i;
+    renderToc();
+    var range = chapterRange(i);
+    var content = $("#bk-content");
+    if (!state.cache[i]) content.innerHTML = '<div class="bk-loading">正文加载中…</div>';
+    hideBar();
+    return (state.cache[i] ? Promise.resolve({ code: 0, data: { pages: state.cache[i] } })
+      : API.fetchBookPages(state.book.id, range[0], range[1])).then(function (res) {
+      if (res.code !== 0 || !res.data) {
+        content.innerHTML = '<div class="bk-loading">正文加载失败：' + esc(res.message || "请稍后重试") + "</div>";
+        return;
+      }
+      state.cache[i] = res.data.pages || [];
+      if (state.chapter === i) {
+        renderChapter();
+        // 切换章节后回到正文开头；从收藏的句子跳转过来时由 scrollToPage 定位，不在这里滚动
+        if (!state.jumpTo) window.scrollTo(0, 0);
+        state.jumpTo = false;
+      }
+    });
+  }
+
+  // ---------- 正文渲染：每个段落是一个不含其他标签的文本序列，下标和保存的文字一一对应 ----------
+  function splitParas(text) {
+    var out = [], pos = 0;
+    while (pos < text.length) {
+      var i = text.indexOf("\n\n", pos);
+      var end = i === -1 ? text.length : i;
+      out.push({ start: pos, text: text.slice(pos, end) });
+      pos = end + 2;
+    }
+    return out;
+  }
+
+  function markClass(m) {
+    return m.kind === "excerpt" ? "bk-ex" : "bk-hl bk-" + (m.color || "yellow") + (m.note ? " bk-note" : "");
+  }
+
+  function paraHtml(para, marks, pageText) {
+    var html = "", cur = para.start, end = para.start + para.text.length;
+    marks.forEach(function (m) {
+      var a = Math.max(m.start, para.start), b = Math.min(m.end, end);
+      if (b <= cur) return;                         // 和前面的标注重叠的部分不再包一层
+      if (a > cur) html += esc(pageText.slice(cur, a));
+      html += '<span class="bk-mk ' + markClass(m) + '" data-mark="' + m.id + '">' + esc(pageText.slice(a, b)) + "</span>";
+      cur = b;
+    });
+    if (cur < end) html += esc(pageText.slice(cur, end));
+    return html;
+  }
+
+  function renderChapter() {
+    var pages = state.cache[state.chapter] || [];
+    var html = "";
+    if (!pages.length) html = '<div class="bk-loading">这一章没有可显示的文字。</div>';
+    pages.forEach(function (p) {
+      var marks = state.book.marks.filter(function (m) { return m.page_no === p.page_no; })
+        .sort(function (x, y) { return x.start - y.start; });
+      var paras = splitParas(p.text);
+      // 这一章的第一页：第一段是章标题，紧跟的一段首字母放大（像书里的排法）
+      var opening = p.page_no === chapterRange(state.chapter)[0] && paras.length > 1 && paras[0].text.length <= 100;
+      html += '<section class="bk-page" data-page="' + p.page_no + '"><div class="bk-page-no">第 ' + p.page_no + " 页</div>";
+      paras.forEach(function (para, n) {
+        var cls = opening && n === 0 ? ' class="bk-chapter-title"' : opening && n === 1 && /^[A-Z“"']/.test(para.text) ? ' class="bk-dropcap"' : "";
+        html += "<p" + cls + ' data-offset="' + para.start + '">' + paraHtml(para, marks, p.text) + "</p>";
+      });
+      html += "</section>";
+    });
+    $("#bk-content").innerHTML = html;
+    if (pages.length && !state.savedPage) setPageLabel(pages[0].page_no);
+    renderNotes();
+  }
+
+  // ---------- 笔记索引：右侧列出写了笔记的标注，点击跳到正文里的位置 ----------
+  function renderNotes() {
+    var notes = state.book.marks.filter(function (m) { return (m.note || "").trim(); })
+      .sort(function (x, y) { return x.page_no - y.page_no || x.start - y.start; });
+    var html = '<div class="bk-toc-title">笔记</div>';
+    if (!notes.length) {
+      html += '<div class="bk-notes-empty">还没有笔记。<br>点一下高亮的文字就可以写笔记。</div>';
+    }
+    notes.forEach(function (m) {
+      html += '<button class="bk-note-item' + (m.kind === "excerpt" ? " is-excerpt" : "") + '" data-mark="' + m.id + '">' +
+        '<span class="bk-note-page">第 ' + m.page_no + " 页</span>" +
+        '<span class="bk-note-text">' + esc(m.note) + "</span>" +
+        '<span class="bk-note-quote">' + esc(m.text.length > 60 ? m.text.slice(0, 60) + "…" : m.text) + "</span></button>";
+    });
+    var panel = $("#bk-notes");
+    panel.innerHTML = html;
+    panel.querySelectorAll(".bk-note-item").forEach(function (btn) {
+      btn.addEventListener("click", function () { jumpToMark(Number(btn.dataset.mark)); });
+    });
+  }
+
+  function jumpToMark(markId) {
+    var mark = state.book.marks.filter(function (m) { return m.id === markId; })[0];
+    if (!mark) return;
+    toggleDrawer(null);
+    var i = chapterIndexFor(mark.page_no);
+    // openChapter 加载完成后默认回到正文开头，这里改为定位到标注
+    state.jumpTo = true;
+    openChapter(i).then(function () { scrollToPage(mark.page_no, markId); });
+  }
+
+  function pageText(page) {
+    var pages = state.cache[state.chapter] || [];
+    var hit = pages.filter(function (p) { return p.page_no === page; })[0];
+    return hit ? hit.text : null;
+  }
+
+  function scrollToPage(page, markId) {
+    var content = $("#bk-content");
+    var el = content.querySelector('.bk-page[data-page="' + page + '"]');
+    if (!el) {
+      // 这一页没有文字时，定位到它后面的第一页
+      var pages = (state.cache[state.chapter] || []).filter(function (p) { return p.page_no >= page; });
+      if (!pages.length) return;
+      el = content.querySelector('.bk-page[data-page="' + pages[0].page_no + '"]');
+    }
+    setPageLabel(Number(el.dataset.page));
+    if (markId) {
+      var span = content.querySelector('[data-mark="' + markId + '"]');
+      if (span) {
+        span.classList.add("bk-jump");
+        span.scrollIntoView({ block: "center" });
+        setTimeout(function () { span.classList.remove("bk-jump"); }, 2500);
+        return;
+      }
+    }
+    el.scrollIntoView({ block: "start" });
+  }
+
+  // 页码提示和保存的阅读位置保持一致；正文不到一屏、不会滚动时也要显示正确的页码
+  function setPageLabel(page) {
+    if (!page) return;
+    $("#bk-page-no").textContent = "第 " + page + " 页";
+    if (page !== state.savedPage) {
+      state.savedPage = page;
+      API.saveBookPosition(state.book.id, page);
+    }
+  }
+
+  // ---------- 选中文字 ----------
+  function bindContent() {
+    var content = $("#bk-content");
+    content.addEventListener("mousedown", function () { hideBar(); });
+    content.addEventListener("mouseup", function () { setTimeout(updateBar, 0); });
+    content.addEventListener("click", function (e) {
+      if (window.getSelection().toString()) return;
+      var span = e.target.closest(".bk-mk");
+      if (span) openMarkEditor(Number(span.dataset.mark));
+    });
+  }
+
+  function paraOf(node) {
+    if (!node) return null;
+    var el = node.nodeType === 3 ? node.parentNode : node;
+    return el && el.closest ? el.closest("#bk-content p[data-offset]") : null;
+  }
+
+  function textOffset(para, container, idx) {
+    var r = document.createRange();
+    r.selectNodeContents(para);
+    r.setEnd(container, idx);
+    return r.toString().length;
+  }
+
+  function getSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    var range = sel.getRangeAt(0);
+    // 选区的端点可能落在段落之外（段落之间的空白、页码那一行），这时以选区覆盖到的第一个和最后一个段落为准
+    var covered = Array.prototype.filter.call($("#bk-content").querySelectorAll("p[data-offset]"), function (p) { return range.intersectsNode(p); });
+    var startP = paraOf(range.startContainer) || covered[0];
+    var endP = paraOf(range.endContainer) || covered[covered.length - 1];
+    if (!startP || !endP) return null;
+    var page = Number(startP.closest(".bk-page").dataset.page);
+    var text = pageText(page);
+    if (text === null) return null;
+    var start = startP === paraOf(range.startContainer) ? Number(startP.dataset.offset) + textOffset(startP, range.startContainer, range.startOffset) : Number(startP.dataset.offset);
+    var endPage = Number(endP.closest(".bk-page").dataset.page);
+    var end = endPage !== page ? text.length
+      : endP === paraOf(range.endContainer) ? Number(endP.dataset.offset) + textOffset(endP, range.endContainer, range.endOffset) : Number(endP.dataset.offset) + endP.textContent.length;
+    if (end < start) { var t = start; start = end; end = t; }
+    if (end <= start || end - start > MAX_MARK) return null;
+    return { page: page, start: start, end: end, text: text.slice(start, end) };
+  }
+
+  function hideBar() { bar.hidden = true; }
+
+  function updateBar() {
+    var sel = getSelection();
+    if (!sel) { hideBar(); return; }
+    state.sel = sel;
+    var isWord = WORD_RE.test(sel.text);
+    var colors = API_BOOK_COLORS.map(function (c) {
+      return '<button class="bk-dot bk-dot-' + c + '" data-color="' + c + '" title="用这个颜色高亮" aria-label="高亮"></button>';
+    }).join("");
+    bar.innerHTML = (isWord ? '<button data-act="lookup">查词</button><button data-act="study">加入背词</button>' : "") +
+      '<span class="bk-colors">' + colors + "</span>" +
+      '<button data-act="pick">收藏</button>' +
+      (isWord ? "" : '<button data-act="translate">翻译</button>');
+    bar.hidden = false;
+    var rect = window.getSelection().getRangeAt(0).getBoundingClientRect();
+    bar.style.left = Math.max(8, rect.left + rect.width / 2 - bar.offsetWidth / 2) + window.scrollX + "px";
+    bar.style.top = rect.bottom + window.scrollY + 8 + "px";
+  }
+
+  var API_BOOK_COLORS = window.BOOK_COLORS || ["yellow", "green", "blue", "red"];
+
+  bar.addEventListener("mousedown", function (e) { e.preventDefault(); });
+  bar.addEventListener("click", function (e) {
+    var btn = e.target.closest("button");
+    if (!btn || !state.sel) return;
+    var sel = state.sel;
+    hideBar();
+    if (btn.dataset.color) return addMark("highlight", sel, btn.dataset.color);
+    var act = btn.dataset.act;
+    if (act === "lookup") openWord(sel.text);
+    else if (act === "study") study(sel);
+    else if (act === "pick") openPicker({ page: sel.page, start: sel.start, end: sel.end, text: sel.text });
+    else if (act === "translate") translate(sel);
+  });
+
+  function sentenceOf(sel) {
+    var content = $("#bk-content");
+    var pageEl = content.querySelector('.bk-page[data-page="' + sel.page + '"]');
+    var paras = pageEl ? pageEl.querySelectorAll("p[data-offset]") : [];
+    var found = "";
+    Array.prototype.forEach.call(paras, function (p) {
+      var off = Number(p.dataset.offset);
+      if (!found && off <= sel.start && sel.start < off + p.textContent.length) found = p.textContent;
+    });
+    return (found || sel.text).slice(0, 400);
+  }
+
+  async function addMark(kind, sel, color) {
+    var res = await API.addBookMark(state.book.id, { kind: kind, page_no: sel.page, start: sel.start, end: sel.end,
+      color: color, note: "", text: sel.text });
+    if (res.code !== 0) { showToast(res.message || "操作失败"); return; }
+    state.book.marks.push(res.data);
+    window.getSelection().removeAllRanges();
+    renderChapter();
+    showToast("已高亮");
+  }
+
+  // ---------- 收藏到收藏夹：弹出选择框，选中一个收藏夹后立即收藏 ----------
+  var LAST_COLLECTION = "englishGuy.lastCollection";
+  var pickLock = false;             // 收藏过程中（可能要等模型给出释义）不重复提交
+  var MAX_ITEM = 1000;              // 一次最多收藏这么多字符
+
+  function openPicker(payload) {
+    openModal('<div class="bk-word-head">收藏到收藏夹</div><p class="bk-example bk-pick-text">' + esc(payload.text) + "</p>" +
+      '<div class="bk-loading">收藏夹加载中…</div>');
+    API.fetchCollections().then(function (res) {
+      if (modal.hidden) return;
+      if (res.code !== 0) {
+        dialogBody.innerHTML = '<div class="bk-word-head">收藏到收藏夹</div><p>' + esc(res.message || "加载失败") + "</p>";
+        return;
+      }
+      renderPicker(payload, res.data || []);
+    });
+  }
+
+  // 上次用过的收藏夹排在最前面并标注「上次使用」，下面是新建收藏夹的输入框
+  function renderPicker(payload, list) {
+    var last = Number(localStorage.getItem(LAST_COLLECTION)) || 0;
+    var ordered = list.filter(function (c) { return c.id === last; }).concat(list.filter(function (c) { return c.id !== last; }));
+    dialogBody.innerHTML = '<div class="bk-word-head">收藏到收藏夹</div><p class="bk-example bk-pick-text">' + esc(payload.text) + "</p>" +
+      '<div class="bk-pick-list">' + ordered.map(function (c) {
+        return '<button class="bk-pick" data-id="' + c.id + '"><span class="bk-pick-name">' + esc(c.name) + "</span>" +
+          (c.id === last ? '<span class="tag">上次使用</span>' : "") + '<span class="bk-pick-count">' + c.item_count + "</span></button>";
+      }).join("") + "</div>" +
+      '<div class="bk-pick-new"><input id="bk-pick-name" maxlength="40" placeholder="新收藏夹的名称" aria-label="新收藏夹的名称">' +
+      '<button class="btn btn-primary" id="bk-pick-create">新建并收藏</button></div>' +
+      '<p class="bk-actions"><button class="btn btn-ghost" id="bk-pick-cancel">取消</button></p>';
+    dialogBody.querySelectorAll(".bk-pick").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var c = list.filter(function (x) { return x.id === Number(b.dataset.id); })[0];
+        saveTo(c.id, c.name, payload);
+      });
+    });
+    $("#bk-pick-cancel").addEventListener("click", closeModal);
+    var create = function () { createAndSave($("#bk-pick-name").value.trim(), list, payload); };
+    $("#bk-pick-create").addEventListener("click", create);
+    $("#bk-pick-name").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); create(); } });
+  }
+
+  async function saveTo(collectionId, name, payload) {
+    if (pickLock) return;
+    if (payload.text.length > MAX_ITEM) { showToast("一次最多收藏 " + MAX_ITEM + " 个字符"); return; }
+    pickLock = true;
+    showToast("正在收藏…");
+    var res = await API.addCollectionItem(collectionId, { text: payload.text, book_id: state.book.id, page_no: payload.page,
+      start: payload.start, end: payload.end, meaning: payload.meaning });
+    pickLock = false;
+    if (res.code !== 0) { showToast(res.message || "操作失败"); return; }
+    localStorage.setItem(LAST_COLLECTION, String(collectionId));
+    var item = res.data.item;
+    // 句子在书里画虚线：把对应的标注加进来，重新渲染正文
+    if (item.mark_id && !state.book.marks.some(function (m) { return m.id === item.mark_id; })) {
+      state.book.marks.push({ id: item.mark_id, kind: "excerpt", page_no: item.page_no, start: item.start, end: item.end,
+        color: null, note: "", text: item.text, book_title: item.book_title });
+    }
+    closeModal();
+    window.getSelection().removeAllRanges();
+    renderChapter();
+    showToast(res.data.already ? "已经收藏在这个收藏夹里" : "已收藏到「" + name + "」");
+  }
+
+  async function createAndSave(name, list, payload) {
+    if (!name) { showToast("请输入收藏夹的名称"); return; }
+    var res = await API.createCollection(name);
+    if (res.code === 0) { saveTo(res.data.id, name, payload); return; }
+    // 已经有同名收藏夹时，直接收藏到那个收藏夹
+    var fresh = await API.fetchCollections();
+    var existing = (fresh.data || []).filter(function (c) { return c.name === name; })[0];
+    if (existing) { saveTo(existing.id, name, payload); return; }
+    showToast("已经有同名收藏夹，或者名称不合法");
+  }
+
+  // ---------- 查词 ----------
+  function showWord(html) {
+    openModal('<div class="bk-word">' + html + "</div>");
+    // 浮层里的「加入背词」用的是当前选中的词
+    dialogBody.querySelectorAll("[data-study]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var sel = state.sel && state.sel.text === b.dataset.study ? state.sel
+          : { text: b.dataset.study, page: 0, start: 0, end: 0 };
+        study(sel);
+      });
+    });
+  }
+
+  async function openWord(word) {
+    state.model = null;
+    showWord('<div class="bk-word-head">' + esc(word) + '</div><div class="bk-loading">查询中…</div>');
+    var res = await API.lookupWord(word);
+    if (res.code !== 0 || !res.data.found) {
+      var ex = await API.explainWord(word);
+      if (ex.code !== 0 || !ex.data || !ex.data.found) {
+        showWord('<div class="bk-word-head">' + esc(word) + '</div><p>' +
+              (ex.code !== 0 && ex.message && ex.message.indexOf("模型") === 0 ? "模型暂不可用，请稍后重试" : "暂无释义") + "</p>");
+        return;
+      }
+      var d = ex.data;
+      state.model = { word: word.toLowerCase(), phonetic: d.phonetic || "", pos: d.pos || "", meaning: d.meaning || "" };
+      showWord('<div class="bk-word-head">' + esc(word) + '</div><div class="bk-word-def"><span class="tag tag-primary">模型解释</span> ' +
+        esc(d.phonetic || "") + " " + esc(d.pos || "") + " " + esc(d.meaning || "") + "</div>" +
+        (d.example ? '<p class="bk-example">' + esc(d.example) + "</p>" : "") +
+        '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button></p>');
+      return;
+    }
+    var w = res.data;
+    showWord('<div class="bk-word-head">' + esc(w.head) + "</div>" +
+      '<div class="bk-word-def"><span class="phonetic">' + esc(w.phonetic || "") + "</span> " + esc(w.pos || "") + " " + esc(w.meaning || "") + "</div>" +
+      (w.examples || []).map(function (s) { return '<p class="bk-example">' + esc(s) + "</p>"; }).join("") +
+      '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button></p>');
+  }
+
+  async function study(sel) {
+    var word = sel.text;
+    var extra = { sentence: sentenceOf(sel) };
+    var known = await API.lookupWord(word);
+    if (known.code === 0 && known.data && known.data.found) {
+      // 词库里有的词，直接加入
+    } else if (state.model && state.model.word === word.toLowerCase()) {
+      Object.assign(extra, state.model);
+    } else {
+      var ex = await API.explainWord(word);
+      if (ex.code !== 0) { showToast(ex.message || "操作失败"); return; }
+      if (!ex.data || !ex.data.found) { showToast("没有查到释义，暂时不能加入"); return; }
+      Object.assign(extra, { phonetic: ex.data.phonetic || "", pos: ex.data.pos || "", meaning: ex.data.meaning || "" });
+    }
+    var res = await API.addWordToStudy(word, state.book.id, extra);
+    if (res.code !== 0) { showToast(res.message || "操作失败"); return; }
+    if (res.data.already) showToast("这个词已经在背词队列里");
+    else { state.book.word_count = (state.book.word_count || 0) + 1; showToast("已加入背词"); }
+    $("#bk-words-btn").textContent = "生词清单（" + state.book.word_count + "）";
+  }
+
+  // ---------- 翻译；卡片里的「收藏」带着译文打开收藏夹选择框 ----------
+  async function translate(sel) {
+    openModal('<div class="bk-word-head">翻译</div><p class="bk-example">' + esc(sel.text) + "</p><div class=\"bk-loading\">翻译中…</div>");
+    var res = await API.askModel("translate", sel.text);
+    if (res.code !== 0) {
+      dialogBody.innerHTML = '<div class="bk-word-head">翻译</div><p class="bk-example">' + esc(sel.text) + "</p><p>" +
+        esc(res.message || "模型暂不可用") + "</p>";
+      return;
+    }
+    dialogBody.innerHTML = '<div class="bk-word-head">翻译</div><p class="bk-example">' + esc(sel.text) + "</p><p>" +
+      esc(res.data.result) + "</p>" +
+      '<p class="bk-actions"><button class="btn btn-primary" id="bk-trans-save">收藏</button>' +
+      '<button class="btn btn-ghost" id="bk-trans-close">关闭</button></p>';
+    $("#bk-trans-save").addEventListener("click", function () {
+      openPicker({ page: sel.page, start: sel.start, end: sel.end, text: sel.text, meaning: res.data.result });
+    });
+    $("#bk-trans-close").addEventListener("click", closeModal);
+  }
+
+  // ---------- 修改标注 ----------
+  function openMarkEditor(id) {
+    var mark = state.book.marks.filter(function (m) { return m.id === id; })[0];
+    if (!mark) return;
+    var colors = API_BOOK_COLORS.map(function (c) {
+      return '<button class="bk-dot bk-dot-' + c + (mark.color === c ? " is-on" : "") + '" data-color="' + c + '" aria-label="' + c + '"></button>';
+    }).join("");
+    openModal('<div class="bk-word-head">' + (mark.kind === "excerpt" ? "收藏的内容" : "高亮") + "</div>" +
+      '<p class="bk-example">' + esc(mark.text) + "</p>" +
+      (mark.kind === "highlight" ? '<div class="bk-colors bk-edit-colors">' + colors + "</div>" : "") +
+      '<textarea class="bk-note-input" id="bk-note" rows="4" placeholder="写一点笔记…" maxlength="2000">' + esc(mark.note || "") + "</textarea>" +
+      '<p class="bk-actions"><button class="btn btn-primary" id="bk-save">保存</button>' +
+      '<button class="btn btn-ghost" id="bk-remove">删除</button><button class="btn btn-ghost" id="bk-close">关闭</button></p>');
+    var color = mark.color;
+    dialogBody.querySelectorAll(".bk-dot").forEach(function (b) {
+      b.addEventListener("click", function () {
+        color = b.dataset.color;
+        dialogBody.querySelectorAll(".bk-dot").forEach(function (x) { x.classList.toggle("is-on", x === b); });
+      });
+    });
+    $("#bk-save").addEventListener("click", async function () {
+      var res = await API.updateBookMark(state.book.id, mark.id, { color: color, note: $("#bk-note").value });
+      if (res.code !== 0) { showToast(res.message || "保存失败"); return; }
+      var i = state.book.marks.indexOf(mark);
+      state.book.marks[i] = res.data;
+      closeModal();
+      renderChapter();
+      showToast("已保存");
+    });
+    $("#bk-remove").addEventListener("click", async function () {
+      var res = await API.deleteBookMark(state.book.id, mark.id);
+      if (res.code !== 0) { showToast(res.message || "删除失败"); return; }
+      state.book.marks = state.book.marks.filter(function (m) { return m.id !== mark.id; });
+      closeModal();
+      renderChapter();
+      showToast("已删除");
+    });
+    $("#bk-close").addEventListener("click", closeModal);
+  }
+
+  // ---------- 生词清单 ----------
+  function openWords() {
+    openModal('<div class="bk-word-head">生词清单</div><div class="bk-loading">加载中…</div>');
+    API.fetchBookWords(state.book.id).then(function (res) {
+      if (res.code !== 0) {
+        dialogBody.innerHTML = '<div class="bk-word-head">生词清单</div><p>' + esc(res.message || "加载失败") + "</p>";
+        return;
+      }
+      var list = res.data || [];
+      dialogBody.innerHTML = '<div class="bk-word-head">生词清单</div>' + (list.length ? "" : "<p>读书时选中单词，点「加入背词」，词就会出现在这里。</p>") +
+        list.map(function (w) {
+          return '<div class="bk-word-row"><div><span class="bk-word-head">' + esc(w.head) + "</span> <span class=\"phonetic\">" + esc(w.phonetic || "") + "</span></div>" +
+            '<div class="bk-word-def">' + esc(w.pos || "") + " " + esc(w.meaning || "") + "</div>" +
+            (w.sentence ? '<p class="bk-example">' + esc(w.sentence) + "</p>" : "") + "</div>";
+        }).join("");
+    });
+  }
+
+  // ---------- 阅读位置 ----------
+  function currentPage() {
+    var pages = document.querySelectorAll("#bk-content .bk-page");
+    // 第一个底边还在页首下方的页面就是正在读的页
+    for (var i = 0; i < pages.length; i++) {
+      if (pages[i].getBoundingClientRect().bottom > 120) return Number(pages[i].dataset.page);
+    }
+    return pages.length ? Number(pages[pages.length - 1].dataset.page) : 0;
+  }
+
+  function bindScroll() {
+    window.addEventListener("scroll", function () {
+      clearTimeout(state.timer);
+      state.timer = setTimeout(function () {
+        var page = currentPage();
+        if (!page) return;
+        setPageLabel(page);
+      }, 600);
+    }, { passive: true });
+  }
+
+  renderSkeleton();
+  load();
+})();
+</script>
+</body>
+</html>
