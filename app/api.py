@@ -67,11 +67,12 @@ class ReviewIn(BaseModel):
 
 
 class ProfileIn(BaseModel):
-    exam: str = "cet6"
+    exam: str | None = None            # 传了考试目标才保存考试、行业、兴趣、每日新词
     industry: str = "manufacturing"
     interests: str = ""
     daily_new: int = 10
     gen_ratio: int | None = None       # 文章来源比例：AI 生成文章所占百分比，不传则保持原值
+    study_difficulty: str | None = None   # 背词难度：hard、medium、easy，不传则保持原值
 
 
 class AnswerIn(BaseModel):
@@ -125,7 +126,13 @@ def post_review(body: ReviewIn):
 
 @app.post("/api/profile")
 def post_profile(body: ProfileIn):
-    db.update_profile(1, body.exam, body.industry, body.interests, body.daily_new)
+    """只保存请求里传了的偏好；难度不合法时报错，并且不保存任何偏好。"""
+    if body.study_difficulty is not None and body.study_difficulty not in buddy.STUDY_DIFFICULTIES:
+        raise HTTPException(status_code=500, detail="invalid study_difficulty")
+    if body.exam is not None:
+        db.update_profile(1, body.exam, body.industry, body.interests, body.daily_new)
+    if body.study_difficulty is not None:
+        buddy.save_study_difficulty(body.study_difficulty)
     if body.gen_ratio is not None:
         buddy.save_gen_ratio(body.gen_ratio)
     return {"ok": True}

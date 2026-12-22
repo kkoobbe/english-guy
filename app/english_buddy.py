@@ -795,7 +795,8 @@ def get_state(user_id=1):
     arts = db.count_articles()
     return {"user": u, "learned": learned, "due": due, "articles": arts,
             "exams": by_exam, "industries": INDUSTRIES, "today": date.today().isoformat(),
-            "gen_ratio": int(db.get_setting(user_id, "gen_ratio", "50"))}
+            "gen_ratio": int(db.get_setting(user_id, "gen_ratio", "50")),
+            "study_difficulty": db.get_setting(user_id, "study_difficulty", "easy")}
 
 
 def get_deck(user_id=1, limit=None):
@@ -1049,6 +1050,17 @@ def save_gen_ratio(value) -> None:
     """来源比例是 0 到 100 的整数（百分比）；其他取值按 50 保存。"""
     ratio = int(value) if isinstance(value, int) and not isinstance(value, bool) else 50
     db.set_setting(1, "gen_ratio", ratio if ratio in GEN_RATIO_RANGE else 50)
+
+
+# 背词难度：难 3 次、中 2 次、易 1 次。换算成次数由页面完成，后端只保存取值
+STUDY_DIFFICULTIES = ("hard", "medium", "easy")
+
+
+def save_study_difficulty(value) -> None:
+    """只接受 hard、medium、easy，其他取值抛出异常，不保存。"""
+    if value not in STUDY_DIFFICULTIES:
+        raise ValueError("invalid study_difficulty")
+    db.set_setting(1, "study_difficulty", value)
 
 
 def main():
