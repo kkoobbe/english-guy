@@ -9,9 +9,10 @@
 
 import os
 import threading
+import urllib.parse
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -238,6 +239,210 @@ def post_fetch():
 @app.get("/api/fetch/status")
 def get_fetch_status():
     return {**buddy.FETCH, "articles": db.count_articles()}
+
+
+# ---------- 我的书：上传 PDF、读书、标注 ----------
+class MarkIn(BaseModel):
+    kind: str = "highlight"           # highlight 高亮、excerpt 收藏的句子
+    page_no: int
+    start: int                        # 这一页文字里的起点和终点（终点不包含在内）
+    end: int
+    color: str | None = None
+    note: str = ""
+    text: str
+
+
+class MarkPatch(BaseModel):
+    color: str | None = None          # 不传的项保持不变
+    note: str | None = None
+
+
+class PositionIn(BaseModel):
+    page_no: int
+
+
+class StudyWordIn(BaseModel):
+    word: str
+    book_id: int | None = None
+    phonetic: str | None = None       # 词库里没有时，模型给出的音标、词性、释义
+    pos: str | None = None
+    meaning: str | None = None
+    sentence: str = ""                # 书里含有这个词的原句
+
+
+class CollectionIn(BaseModel):
+    name: str
+
+
+class CollectionItemIn(BaseModel):
+    text: str
+    book_id: int
+    page_no: int
+    start: int                          # 这一页文字里的起点和终点（终点不包含在内）
+    end: int
+    meaning: str | None = None          # 翻译卡片里已经翻译好的结果；传了就不再调用模型
+
+
+@app.get("/api/mybooks")
+def get_mybooks():
+    return {"books": buddy.my_books()}
+
+
+@app.post("/api/mybooks")
+async def post_mybook(request: Request):
+    """上传一本 PDF：请求体是文件内容，书名放在 X-Filename 请求头里（已做 URL 编码）。"""
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > buddy.MAX_BOOK_BYTES:
+        raise HTTPException(status_code=400, detail="文件超过 50 MB")
+    filename = urllib.parse.unquote(request.headers.get("x-filename", ""))
+    try:
+        book = buddy.upload_book(filename, await request.body())
+    except buddy.BookError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return book
+
+
+# ---------- 收藏夹：收藏读书时选中的单词、词组、句子 ----------
+@app.get("/api/collections")
+def get_collections():
+    """收藏夹列表；第一次调用时自动有「默认收藏夹」。"""
+    return {"collections": buddy.collection_list()}
+
+
+@app.post("/api/collections")
+def post_collection(body: CollectionIn):
+    """新建收藏夹；名称重复或不合法时返回 400。"""
+    try:
+        return buddy.create_collection(body.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/collections/{collection_id}")
+def delete_collection(collection_id: int):
+    """删除收藏夹和里面的全部内容。默认收藏夹返回 400；不存在返回 404。"""
+    try:
+        buddy.delete_collection(collection_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="default collection")
+    return {"ok": True}
+
+
+@app.get("/api/collections/{collection_id}/items")
+def get_collection_items(collection_id: int):
+    """某个收藏夹的内容，新的在前；每条带 book_exists（原书是否还在）。"""
+    try:
+        return {"items": buddy.collection_items(collection_id)}
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+
+
+@app.post("/api/collections/{collection_id}/items")
+def post_collection_item(collection_id: int, body: CollectionItemIn):
+    """收藏一条内容。kind、原句和释义由后端确定；模型不可用时不保存，返回 503。"""
+    try:
+        return buddy.save_collection_item(collection_id, body.model_dump())
+    except llm.ModelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="bad request")
+
+
+@app.delete("/api/collections/items/{item_id}")
+def delete_collection_item(item_id: int):
+    """删除一条收藏内容和它在书里的虚线标注；不存在返回 404。"""
+    try:
+        buddy.delete_collection_item(item_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+    return {"ok": True}
+
+
+@app.get("/api/mybooks/{book_id}")
+def get_mybook(book_id: int):
+    book = buddy.get_my_book(book_id)
+    if book is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return book
+
+
+@app.get("/api/mybooks/{book_id}/pages")
+def get_mybook_pages(book_id: int, frm: int = Query(1, alias="from"), to: int = 1):
+    pages = buddy.get_book_pages(book_id, frm, to)
+    if pages is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return {"pages": pages}
+
+
+@app.delete("/api/mybooks/{book_id}")
+def delete_mybook(book_id: int):
+    if not buddy.delete_my_book(book_id):
+        raise HTTPException(status_code=404, detail="not found")
+    return {"ok": True}
+
+
+@app.post("/api/mybooks/{book_id}/marks")
+def post_mybook_mark(book_id: int, body: MarkIn):
+    try:
+        return buddy.add_mark(book_id, body.kind, body.page_no, body.start, body.end, body.color, body.note, body.text)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=500, detail="bad request")
+
+
+@app.patch("/api/mybooks/{book_id}/marks/{mark_id}")
+def patch_mybook_mark(book_id: int, mark_id: int, body: MarkPatch):
+    try:
+        if not buddy.update_mark(book_id, mark_id, body.color, body.note):
+            raise HTTPException(status_code=404, detail="not found")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=500, detail="bad request")
+    marks = {mark["id"]: mark for mark in buddy.get_my_book(book_id)["marks"]}
+    return marks[mark_id]
+
+
+@app.delete("/api/mybooks/{book_id}/marks/{mark_id}")
+def delete_mybook_mark(book_id: int, mark_id: int):
+    if not buddy.delete_mark(book_id, mark_id):
+        raise HTTPException(status_code=404, detail="not found")
+    return {"ok": True}
+
+
+@app.put("/api/mybooks/{book_id}/position")
+def put_mybook_position(book_id: int, body: PositionIn):
+    try:
+        if not buddy.save_position(book_id, body.page_no):
+            raise HTTPException(status_code=404, detail="not found")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=500, detail="bad request")
+    return {"ok": True}
+
+
+@app.get("/api/mybooks/{book_id}/words")
+def get_mybook_words(book_id: int):
+    words = buddy.book_word_list(book_id)
+    if words is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return {"words": words}
+
+
+@app.post("/api/word/study")
+def post_study_word(body: StudyWordIn):
+    """把读书时选中的词加入背词。词库里没有、又没有带释义时由模型补全。"""
+    try:
+        fields = {"phonetic": body.phonetic, "pos": body.pos, "meaning": body.meaning}
+        return buddy.study_word(body.word, body.book_id, fields, body.sentence)
+    except llm.ModelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=500, detail="bad request")
 
 
 # ---------- 原型静态页面：挂在根路径，放在接口之后，避免抢掉 /api/ 的请求 ----------

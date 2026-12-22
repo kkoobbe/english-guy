@@ -32,6 +32,25 @@
       </span>
     </div>
 
+    <section class="card bk-section reveal" style="animation-delay:100ms">
+      <div class="bk-section-head">
+        <h2 class="panel-title">我的书</h2>
+        <span style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="upload-btn" title="上传一本英文 PDF，最多 50 MB；扫描版（图片版）不支持">上传 PDF</button>
+          <input type="file" id="upload-input" accept="application/pdf,.pdf" hidden>
+        </span>
+      </div>
+      <div id="my-books" class="bk-list"></div>
+    </section>
+
+    <section class="card bk-section reveal" style="animation-delay:140ms">
+      <div class="bk-section-head">
+        <h2 class="panel-title">我的收藏夹</h2>
+        <a class="btn btn-ghost" href="collections.html" title="查看收藏的单词、词组和句子">全部收藏</a>
+      </div>
+      <div id="my-collections" class="bk-list"></div>
+    </section>
+
     <div class="grid" id="articleList" style="gap:0"></div>
 
     <div class="empty-state card" id="emptyState" hidden>
@@ -160,6 +179,95 @@
     await load();
     showToast("已恢复之前清空的文章，正在后台抓取新文章");
   });
+
+  // ---------- 我的书：上传 PDF、书列表、我的收藏夹 ----------
+  var MAX_BOOK = 50 * 1024 * 1024;
+
+  function bookStatus(b) {
+    if (b.status === "ready") return "";
+    if (b.status === "parsing") return '<span class="tag tag-warn">正在解析 ' + (b.progress || 0) + "%</span>";
+    return '<span class="tag" title="' + esc(b.error || "") + '">解析失败</span>';
+  }
+
+  function renderBooks(list) {
+    if (!list.length) {
+      $("my-books").innerHTML = '<p class="bk-empty">还没有上传过书。点「上传 PDF」选一本英文电子书（扫描版不支持）。</p>';
+      return;
+    }
+    $("my-books").innerHTML = list.map(function (b) {
+      var ready = b.status === "ready";
+      return '<div class="bk-row">' +
+        '<div class="bk-row-main">' +
+          (ready ? '<a class="bk-row-title" href="book.html?id=' + b.id + '">' + esc(b.title) + "</a>" : '<span class="bk-row-title">' + esc(b.title) + "</span>") +
+          '<div class="bk-row-meta"><span>' + (b.page_count ? b.page_count + " 页" : "") + "</span>" +
+            "<span>收藏 " + (b.excerpt_count || 0) + " 句</span><span>生词 " + (b.word_count || 0) + " 个</span>" +
+            (b.position_page && ready ? "<span>读到第 " + b.position_page + " 页</span>" : "") + "</div>" +
+        "</div>" +
+        '<div class="bk-row-side">' + bookStatus(b) +
+          (ready ? '<a class="btn btn-primary" href="book.html?id=' + b.id + '">' + (b.position_page ? "继续阅读" : "阅读") + "</a> " : "") +
+          '<button class="btn btn-ghost bk-del" data-id="' + b.id + '" data-title="' + esc(b.title) + '">删除</button>' +
+        "</div></div>";
+    }).join("");
+    $("my-books").querySelectorAll(".bk-del").forEach(function (btn) {
+      btn.addEventListener("click", async function () {
+        var msg = "删除后，这本书的章节、页面、高亮、笔记和生词清单一并删除，收藏夹里的内容会保留。确定删除《" +
+          btn.dataset.title + "》吗？";
+        if (!window.confirm(msg)) return;
+        var res = await API.deleteMyBook(Number(btn.dataset.id));
+        if (res.code !== 0) { fail(res); return; }
+        showToast("已删除");
+        loadBooks();
+        loadCollections();
+      });
+    });
+  }
+
+  function loadBooks() {
+    clearTimeout(loadBooks.timer);
+    return API.fetchMyBooks().then(function (res) {
+      if (res.code !== 0) {
+        $("my-books").innerHTML = '<p class="bk-empty">后端未启动，暂时看不到已上传的书。</p>';
+        return;
+      }
+      renderBooks(res.data);
+      if (res.data.some(function (b) { return b.status === "parsing"; })) loadBooks.timer = setTimeout(loadBooks, 2000);
+    });
+  }
+
+  // ---------- 我的收藏夹：入口 ----------
+  function loadCollections() {
+    return API.fetchCollections().then(function (res) {
+      if (res.code !== 0) {
+        $("my-collections").innerHTML = '<p class="bk-empty">后端未启动，暂时看不到收藏夹。</p>';
+        return;
+      }
+      if (!res.data.length) {
+        $("my-collections").innerHTML = '<p class="bk-empty">还没有收藏夹。</p>';
+        return;
+      }
+      $("my-collections").innerHTML = res.data.map(function (c) {
+        return '<a class="bk-chip" href="collections.html?id=' + c.id + '" title="打开「' + esc(c.name) + '」">' +
+          esc(c.name) + '<span class="bk-chip-count">' + c.item_count + "</span></a>";
+      }).join("");
+    });
+  }
+
+  $("upload-btn").addEventListener("click", function () { $("upload-input").click(); });
+  $("upload-input").addEventListener("change", async function () {
+    var file = $("upload-input").files[0];
+    $("upload-input").value = "";
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name)) { showToast("请选择 PDF 文件"); return; }
+    if (file.size > MAX_BOOK) { showToast("文件超过 50 MB"); return; }
+    showToast("正在上传…");
+    var res = await API.uploadBook(file);
+    if (res.code !== 0) { showToast(res.message || "上传失败"); return; }
+    showToast("已上传，正在解析，解析完成后就可以阅读");
+    loadBooks();
+  });
+
+  loadBooks();
+  loadCollections();
 
   renderSkeleton();
 

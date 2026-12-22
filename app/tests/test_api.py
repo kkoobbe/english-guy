@@ -9,6 +9,9 @@ import os
 import re
 import sys
 import tempfile
+import time
+
+import pytest
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP_DIR)
@@ -16,6 +19,7 @@ TMP_DIR = tempfile.mkdtemp(prefix="english_buddy_test_")
 os.environ["ENGLISH_BUDDY_DB_URL"] = "sqlite:///" + os.path.join(TMP_DIR, "test.db")
 
 from fastapi.testclient import TestClient                                     # noqa: E402
+from sqlalchemy import select                                                   # noqa: E402
 
 import db                                                                     # noqa: E402
 import english_buddy                                                          # noqa: E402
@@ -503,3 +507,419 @@ def test_ai_bad_request_never_calls_model(monkeypatch):
         assert res.status_code == 500, (route, body)
         assert res.json()["error"] in ("bad request", "'word'"), (route, body)
     assert fake.calls == []
+
+
+# ---------- 上传的书：解析、标注、删除、加入背词 ----------
+def _make_pdf(pages, blank=False) -> bytes:
+    """生成一个只有文字的小 PDF。pages 的每一项是一页的文字行，每行是 (文字, 横坐标)。"""
+    import io
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    for lines in pages:
+        page = writer.add_blank_page(width=300, height=200)
+        if blank:
+            continue
+        stream = DecodedStreamObject()
+        y = 170
+        parts = []
+        for text, x in lines:
+            parts.append(f"1 0 0 1 {x} {y} Tm ({text}) Tj")
+            y -= 14
+        stream.set_data(("BT /F1 12 Tf " + " ".join(parts) + " ET").encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _line(text, x0=20, x1=280, i=0):
+    return {"text": text, "x0": x0, "x1": x1, "top": i * 14, "bottom": i * 14 + 12}
+
+
+@pytest.fixture
+def book_dir(monkeypatch):
+    """上传的文件写到测试用的临时目录，不碰仓库的 data/books/。"""
+    path = os.path.join(TMP_DIR, "books")
+    monkeypatch.setattr(english_buddy, "BOOK_DIR", path)
+    return path
+
+
+def _upload(data, name="My%20Book.pdf", status=200):
+    res = client.post("/api/mybooks", content=data, headers={"Content-Type": "application/pdf", "X-Filename": name})
+    assert res.status_code == status, res.text
+    return res.json()
+
+
+def _wait_parsed(book_id, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        book = client.get(f"/api/mybooks/{book_id}").json()
+        if book["status"] != "parsing":
+            return book
+        time.sleep(0.05)
+    raise AssertionError("the book was not parsed in time")
+
+
+def test_clean_lines_merges_split_first_letter():
+    assert english_buddy.clean_lines([_line("A", i=0), _line("FTER the war", i=1)]) == "After the war"
+
+
+def test_clean_lines_joins_hyphenated_word():
+    lines = [_line("He was very care-", i=0), _line("ful with it.", i=1)]
+    assert english_buddy.clean_lines(lines) == "He was very careful with it."
+
+
+def test_clean_lines_drops_page_number():
+    assert english_buddy.clean_lines([_line("Some text line", i=0), _line("12", i=1)]) == "Some text line"
+
+
+def test_clean_lines_starts_paragraph_on_indent():
+    lines = [_line("First para line one", i=0), _line("Second para starts", x0=40, i=1)]
+    assert english_buddy.clean_lines(lines) == "First para line one\n\nSecond para starts"
+
+
+def test_upload_pdf_parses_in_background(book_dir):
+    data = _make_pdf([[("Hello reading world", 20)], [("Second page text", 20)]])
+    book = _upload(data)
+    assert book["status"] in ("parsing", "ready") and book["title"] == "My Book"
+    assert os.listdir(book_dir) == [os.path.basename(book["file_path"])]
+    ready = _wait_parsed(book["id"])
+    assert ready["status"] == "ready" and ready["progress"] == 100 and ready["page_count"] == 2
+    # 没有目录的书整本是一章
+    assert [(c["title"], c["level"], c["start_page"]) for c in ready["chapters"]] == [("全文", 1, 1)]
+    # 只返回起始页码之间的页面
+    pages = client.get(f"/api/mybooks/{book['id']}/pages?from=2&to=2").json()["pages"]
+    assert [p["page_no"] for p in pages] == [2] and pages[0]["text"] == "Second page text"
+    assert client.delete(f"/api/mybooks/{book['id']}").json() == {"ok": True}
+    assert os.listdir(book_dir) == []                                   # 文件一并删除
+
+
+def test_upload_rejects_unsupported_files(book_dir):
+    blank = _make_pdf([[]], blank=True)
+    before = [b["id"] for b in client.get("/api/mybooks").json()["books"]]
+    for data, reason in ((b"not a pdf at all", "请选择 PDF 文件"),
+                         (blank, "图片版"),
+                         (b"%PDF-" + b"0" * (english_buddy.MAX_BOOK_BYTES + 1), "文件超过 50 MB")):
+        res = client.post("/api/mybooks", content=data)
+        assert res.status_code == 400 and reason in res.json()["error"], reason
+    assert [b["id"] for b in client.get("/api/mybooks").json()["books"]] == before
+    assert not os.path.exists(book_dir) or os.listdir(book_dir) == []
+
+
+def test_marks_position_and_delete_keeps_excerpts(book_dir):
+    data = _make_pdf([[("Hello reading world", 20), ("Second line here", 20)]])
+    book = _wait_parsed(_upload(data)["id"])
+    bid, title = book["id"], book["title"]
+    body = {"kind": "highlight", "page_no": 1, "start": 0, "end": 5, "color": "blue", "note": "", "text": "Hello"}
+    res = client.post(f"/api/mybooks/{bid}/marks", json=body)
+    assert res.status_code == 200, res.text
+    mark = res.json()
+    assert (mark["kind"], mark["color"], mark["book_title"]) == ("highlight", "blue", title)
+    excerpt = client.post(f"/api/mybooks/{bid}/marks", json={**body, "kind": "excerpt", "color": None, "text": "world",
+                                                            "start": 14, "end": 19})
+    assert excerpt.status_code == 200, excerpt.text
+    excerpt = excerpt.json()
+    # 位置或文字对不上、颜色不合法时拒绝
+    for bad in ({**body, "end": 999}, {**body, "text": "Byebye"}, {**body, "color": "pink"}, {**body, "kind": "note"}):
+        res = client.post(f"/api/mybooks/{bid}/marks", json=bad)
+        assert res.status_code == 500 and res.json()["error"] == "bad request"
+    patched = client.patch(f"/api/mybooks/{bid}/marks/{mark['id']}", json={"color": "red", "note": "很重要"}).json()
+    assert (patched["color"], patched["note"]) == ("red", "很重要")
+    assert client.put(f"/api/mybooks/{bid}/position", json={"page_no": 1}).json() == {"ok": True}
+    assert client.get(f"/api/mybooks/{bid}").json()["position_page"] == 1
+    # 修改颜色和笔记
+    assert client.delete(f"/api/mybooks/{bid}/marks/{mark['id']}").status_code == 200
+
+    assert client.delete(f"/api/mybooks/{bid}").json() == {"ok": True}
+    assert client.get(f"/api/mybooks/{bid}").status_code == 404
+    assert [m["kind"] for m in db.book_marks(1, bid)] == ["excerpt"]     # 高亮删除，收藏的句子保留
+    assert db.book_words(1, bid) == []                                   # 生词清单删除
+    assert bid not in [b["id"] for b in client.get("/api/mybooks").json()["books"]]
+    assert client.get("/api/excerpts").status_code == 404                  # 收藏的句子列表接口已换成收藏夹
+    kept = next(m for m in db.book_marks(1, bid) if m["id"] == excerpt["id"])
+    assert (kept["book_title"], kept["text"]) == (title, "world")
+
+
+# ---------- 收藏夹 ----------
+LINE = "Ability to maintain and overpower temptation"
+SECOND = "Second line here for a longer sentence"
+
+
+def _collection_book(book_dir):
+    """一本两页的书：第一页有两段文字。返回 (书号, 第一页的文字)。"""
+    data = _make_pdf([[(LINE, 20), (SECOND, 40)], [("The third page here", 20)]])
+    bid = _wait_parsed(_upload(data, "Col%20Book.pdf")["id"])["id"]
+    return bid, client.get(f"/api/mybooks/{bid}/pages?from=1&to=1").json()["pages"][0]["text"]
+
+
+def _new(name):
+    res = client.post("/api/collections", json={"name": name})
+    assert res.status_code == 200, res.text
+    return res.json()["id"]
+
+
+def _default():
+    return next(c for c in client.get("/api/collections").json()["collections"] if c["is_default"])
+
+
+def _collect(cid, bid, page_text, text, **extra):
+    start = page_text.index(text)
+    return client.post(f"/api/collections/{cid}/items", json={
+        "text": text, "book_id": bid, "page_no": 1, "start": start, "end": start + len(text), **extra})
+
+
+def _items(cid):
+    return client.get(f"/api/collections/{cid}/items").json()["items"]
+
+
+def _no_model(monkeypatch):
+    """让两种模型调用都报错：这些用例里不应该调用模型。"""
+    monkeypatch.setattr(llm, "explain_phrase", _fail_model)
+    monkeypatch.setattr(english_buddy, "explain_word", _fail_model)
+
+
+def test_collections_list_has_default_first(book_dir):
+    res = client.get("/api/collections")
+    assert res.status_code == 200
+    first = res.json()["collections"][0]
+    assert (first["name"], first["is_default"], first["item_count"]) == ("默认收藏夹", True, 0)
+    a, b = _new("写作素材"), _new("常用词组")
+    names = [c["name"] for c in client.get("/api/collections").json()["collections"]]
+    assert names[:3] == ["默认收藏夹", "常用词组", "写作素材"]             # 默认排最前，其余新的在前
+    assert all(c["item_count"] == 0 for c in client.get("/api/collections").json()["collections"] if c["id"] in (a, b))
+    for cid in (a, b):
+        assert client.delete(f"/api/collections/{cid}").status_code == 200
+
+
+def test_create_collection_rejects_bad_names():
+    dup = _new("重名检查")
+    before = len(client.get("/api/collections").json()["collections"])
+    for name in ("重名检查", "默认收藏夹", "", "   ", "多" * 41):
+        res = client.post("/api/collections", json={"name": name})
+        assert res.status_code == 400, name
+    assert len(client.get("/api/collections").json()["collections"]) == before
+    assert client.delete(f"/api/collections/{dup}").status_code == 200
+
+
+def test_collect_word_phrase_sentence(book_dir, monkeypatch):
+    bid, page = _collection_book(book_dir)
+    cid = _new("写作素材")
+
+    def fake_phrase(text, sentence):
+        return {"meaning": "战胜诱惑", "note": "overpower 后面接名词"}
+
+    calls = []
+    monkeypatch.setattr(llm, "explain_phrase", lambda text, sentence: calls.append((text, sentence)) or fake_phrase(text, sentence))
+    # 单词：词库里有释义，不调用模型
+    _no_model(monkeypatch)
+    res = _collect(cid, bid, page, "maintain")
+    assert res.status_code == 200 and res.json()["already"] is False, res.text
+    word = res.json()["item"]
+    assert (word["kind"], word["meaning"]) == ("word", db.word_by_head("maintain").meaning)
+    assert (word["sentence"], word["book_title"], word["page_no"], word["mark_id"]) == (LINE, "Col Book", 1, None)
+    # 单词：词库里没有时由模型给出释义
+    monkeypatch.setattr(english_buddy, "explain_word", lambda w: {"found": True, "meaning": "诱惑"})
+    assert _collect(cid, bid, page, "temptation").json()["item"]["meaning"] == "诱惑"
+    # 词组：调用模型，带上原句
+    monkeypatch.setattr(llm, "explain_phrase", lambda text, sentence: calls.append((text, sentence)) or fake_phrase(text, sentence))
+    res = _collect(cid, bid, page, "overpower temptation")
+    assert (res.json()["item"]["kind"], res.json()["item"]["meaning"]) == ("phrase", "战胜诱惑")
+    assert calls[-1] == ("overpower temptation", LINE)
+    # 句子：不生成释义，书里有对应的虚线标注
+    monkeypatch.setattr(llm, "explain_phrase", _fail_model)
+    res = _collect(cid, bid, page, SECOND)
+    sentence = res.json()["item"]
+    assert (sentence["kind"], sentence["meaning"], sentence["sentence"]) == ("sentence", "", SECOND)
+    assert sentence["mark_id"] in [m["id"] for m in db.book_marks(1, bid) if m["kind"] == "excerpt"]
+    # 同一个收藏夹里重复收藏：不重复保存
+    dup = _collect(cid, bid, page, SECOND).json()
+    assert dup["already"] is True and dup["item"]["id"] == sentence["id"]
+    assert [i["kind"] for i in _items(cid)] == ["sentence", "phrase", "word", "word"]
+    # 带了翻译结果时直接保存，不调用模型
+    res = _collect(cid, bid, page, "maintain and", meaning="一直维护")
+    assert (res.status_code, res.json()["item"]["meaning"], res.json()["item"]["kind"]) == (200, "一直维护", "phrase")
+    # 没有释义的内容之外，每条内容的字段齐全
+    assert {"id", "collection_id", "kind", "text", "meaning", "sentence", "book_id", "book_title", "page_no",
+            "start", "end", "mark_id", "created_at", "book_exists"} <= set(_items(cid)[0])
+
+
+def test_collect_errors(book_dir, monkeypatch):
+    bid, page = _collection_book(book_dir)
+    cid = _new("出错检查")
+    # 模型不可用：不保存
+    monkeypatch.setattr(llm, "explain_phrase", _fail_model)
+    res = _collect(cid, bid, page, "overpower temptation")
+    assert res.status_code == 503 and _items(cid) == []
+    # 书不存在、收藏夹不存在、文字不合法
+    body = {"text": "maintain", "book_id": bid, "page_no": 1, "start": page.index("maintain"),
+            "end": page.index("maintain") + 7}
+    assert client.post("/api/collections/999999/items", json=body).status_code == 404
+    assert client.get("/api/collections/999999/items").status_code == 404
+    for bad in ({"text": "   "}, {"text": "Byebye"}, {"start": 0, "end": 2}, {"page_no": 0}, {"text": "x" * 1001},
+                {"meaning": "长" * 1001}):
+        res = client.post(f"/api/collections/{cid}/items", json={**body, **bad})
+        assert res.status_code == 400, bad
+    assert client.post(f"/api/collections/{cid}/items", json={**body, "book_id": 999999}).status_code == 404
+    assert _items(cid) == []
+    assert client.delete("/api/collections/items/999999").status_code == 404
+
+
+def test_sentence_mark_follows_item(book_dir):
+    bid, page = _collection_book(book_dir)
+    cid = _new("标注联动")
+    other = _new("另一个")
+    item = _collect(cid, bid, page, SECOND).json()["item"]
+    assert item["mark_id"] in [m["id"] for m in client.get(f"/api/mybooks/{bid}").json()["marks"]]
+    # 同一句话收藏到第二个收藏夹：沿用书里的同一个标注
+    again = _collect(other, bid, page, SECOND).json()["item"]
+    assert again["mark_id"] == item["mark_id"]
+    # 删除收藏内容：标注也消失
+    assert client.delete(f"/api/collections/items/{item['id']}").json() == {"ok": True}
+    assert item["mark_id"] in [m["id"] for m in client.get(f"/api/mybooks/{bid}").json()["marks"]]
+    assert client.delete(f"/api/collections/items/{again['id']}").json() == {"ok": True}
+    assert item["mark_id"] not in [m["id"] for m in client.get(f"/api/mybooks/{bid}").json()["marks"]]
+    # 在书里删除标注：收藏内容也消失
+    item = _collect(cid, bid, page, SECOND).json()["item"]
+    assert client.delete(f"/api/mybooks/{bid}/marks/{item['mark_id']}").status_code == 200
+    assert _items(cid) == []
+
+
+def test_delete_collection_removes_items(book_dir):
+    bid, page = _collection_book(book_dir)
+    cid, default = _new("待删除"), _default()["id"]
+    _collect(cid, bid, page, "maintain")
+    sentence = _collect(cid, bid, page, SECOND).json()["item"]
+    shared = _collect(default, bid, page, SECOND).json()["item"]
+    assert len(_items(cid)) == 2
+    assert client.delete(f"/api/collections/{default}").status_code == 400    # 默认收藏夹不能删除
+    assert client.delete(f"/api/collections/999999").status_code == 404
+    assert client.delete(f"/api/collections/{cid}").json() == {"ok": True}
+    assert cid not in [c["id"] for c in client.get("/api/collections").json()["collections"]]
+    assert client.get(f"/api/collections/{cid}/items").status_code == 404
+    # 别的收藏夹还在使用的那条标注保留
+    assert shared["mark_id"] in [m["id"] for m in client.get(f"/api/mybooks/{bid}").json()["marks"]]
+    assert [i["id"] for i in _items(default)] == [shared["id"]]
+
+
+def test_items_stay_after_book_deleted(book_dir):
+    bid, page = _collection_book(book_dir)
+    cid = _new("删书后保留")
+    item = _collect(cid, bid, page, SECOND).json()["item"]
+    assert _items(cid)[0]["book_exists"] is True
+    assert client.delete(f"/api/mybooks/{bid}").json() == {"ok": True}
+    kept = _items(cid)
+    assert [i["id"] for i in kept] == [item["id"]]
+    assert (kept[0]["book_exists"], kept[0]["book_title"], kept[0]["text"]) == (False, "Col Book", SECOND)
+    assert client.delete(f"/api/collections/{cid}").status_code == 200
+
+
+def test_migration_copies_old_excerpts(tmp_path, monkeypatch):
+    """升级旧数据库：建两张收藏夹的表，并把原来收藏的句子复制进各自使用者的默认收藏夹。"""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    def upgrade(url, target):
+        config = Config(os.path.join(db.session.ROOT, "alembic.ini"))
+        config.set_main_option("script_location", os.path.join(db.session.ROOT, "alembic"))
+        config.set_main_option("sqlalchemy.url", url)
+        command.upgrade(config, target)
+
+    url = "sqlite:///" + str(tmp_path / "old.db")
+    monkeypatch.setattr(db.session, "URL", url)                           # 迁移环境从 db.session.URL 取数据库地址
+    monkeypatch.setattr(db.migrate, "URL", url)
+    upgrade(url, "c3f8d1b6e2a7")                                         # 旧的数据库：只有读书功能的表
+    with db.Session(bind=create_engine(url)) as s, s.begin():
+        rows = [(1, "excerpt", "Hello", 0), (1, "excerpt", "world", 14), (2, "excerpt", "Second page text", 0),
+                (1, "highlight", "Hello", 0)]
+        for uid, kind, text, start in rows:
+            s.add(db.BookHighlight(user_id=uid, book_id=1, kind=kind, page_no=1, start=start, end=start + len(text),
+                                   text=text, book_title="My Book", created_at="2026-12-22T10:00:00+00:00"))
+    db.migrate.upgrade_head()
+
+    def check():
+        with db.Session(bind=create_engine(url)) as s:
+            defaults = s.scalars(select(db.Collection).where(db.Collection.is_default.is_(True))).all()
+            assert sorted((c.user_id, c.name) for c in defaults) == [(1, "默认收藏夹"), (2, "默认收藏夹")]
+            items = s.scalars(select(db.CollectionItem).order_by(db.CollectionItem.user_id, db.CollectionItem.id)).all()
+            assert [(i.user_id, i.kind, i.text, i.mark_id) for i in items] == [(1, "sentence", "Hello", 1), (1, "sentence", "world", 2), (2, "sentence", "Second page text", 3)]
+            assert (items[0].sentence, items[0].book_title, items[0].created_at) == ("", "My Book", "2026-12-22T10:00:00+00:00")
+            assert items[0].collection_id == next(c.id for c in defaults if c.user_id == 1)
+
+    check()
+    db.migrate.upgrade_head()                                            # 再升级一次不会重复复制
+    check()
+
+
+def test_study_word_three_cases(book_dir, monkeypatch):
+    data = _make_pdf([[("An unfamiliar zorblax appeared today", 20)]])
+    bid = _wait_parsed(_upload(data)["id"])["id"]
+    # 从词库里挑一个还没在背词队列里的词
+    known = next(w for w in english_buddy.SEED_WORDS if db.user_word(1, db.word_by_head(w[0]).id) is None)
+    known_head = known[0]
+    deck_ids = lambda: {c["id"] for c in client.get("/api/deck").json()["deck"]}
+    before = len(deck_ids())
+    # 1. 词库里有的词：直接关联已有编号，不改词库
+    known_id = db.word_by_head(known_head).id
+    res = client.post("/api/word/study", json={"word": known_head, "book_id": bid, "sentence": "ability"}).json()
+    assert (res["word_id"], res["already"], res["created"]) == (known_id, False, False)
+    # 2. 词库里没有的词：由模型补全后写入词库，来源 reader
+    monkeypatch.setattr(english_buddy, "explain_word", lambda w: {
+        "found": True, "head": w, "phonetic": "ˈzɔːrblæks", "pos": "n", "meaning": "测试用的生词"})
+    res = client.post("/api/word/study", json={"word": "zorblax", "book_id": bid, "sentence": "A zorblax appeared."}).json()
+    assert (res["already"], res["created"]) == (False, True)
+    word = db.to_dict(db.word_by_head("zorblax"))
+    assert word["source"] == "reader" and word["meaning"] == "测试用的生词"
+    assert res["word_id"] in deck_ids() and known_id in deck_ids()
+    assert len(deck_ids()) == before + 2                               # 两个词都出现在背词队列里
+    # 3. 重复添加：不重复加入队列
+    res = client.post("/api/word/study", json={"word": "Zorblax", "book_id": bid}).json()
+    assert res["already"] is True
+    assert len(deck_ids()) == before + 2
+    words = client.get(f"/api/mybooks/{bid}/words").json()["words"]
+    assert sorted(w["head"] for w in words) == sorted(["zorblax", known_head])
+    assert next(w for w in words if w["head"] == "zorblax")["sentence"] == "A zorblax appeared."
+    # 模型不可用时，词库里没有的词加入失败，并且不写入任何数据
+    monkeypatch.setattr(english_buddy, "explain_word", _fail_model)
+    res = client.post("/api/word/study", json={"word": "qwertyuiop", "book_id": bid})
+    assert res.status_code == 503 and db.word_by_head("qwertyuiop") is None
+    assert client.delete(f"/api/mybooks/{bid}").status_code == 200
+
+
+def _fail_model(*args):
+    raise llm.ModelError("model unavailable")
+
+
+def _drop_cap_line(text, x0, size, top, bottom):
+    """按字符生成 pdfplumber 风格的一行，用于测试首字母和小型大写字母的处理。"""
+    chars, x = [], x0
+    for ch in text:
+        if not ch.isspace():
+            chars.append({"text": ch, "size": size, "x0": x, "x1": x + size * 0.5})
+        x += size * (1.1 if ch.isspace() else 0.5)
+    return {"text": text, "x0": x0, "x1": x, "top": top, "bottom": bottom, "chars": chars}
+
+
+def test_clean_lines_merges_drop_cap_with_small_caps():
+    """章节开头：大号首字母单独一行，后面的小型大写字母又单独一行，并且排在正文行后面。"""
+    lines = [
+        _drop_cap_line("I", 72, 27, 249.1, 275.8),
+        _drop_cap_line(", as the Vietnam War was heading into its sixteenth year,", 102.3, 14, 258.7, 273.1),
+        _drop_cap_line("N 1971", 82.4, 6, 265.5, 271.2),
+        _drop_cap_line("Robert Steele from Connecticut made a discovery.", 72, 14, 278.9, 293.3),
+        _drop_cap_line("Follow-up research revealed the truth.", 72, 14, 295.4, 309.8),
+        _drop_cap_line("It stunned the American public.", 86.4, 14, 318, 332.4),
+    ]
+    for l in lines:
+        if l["chars"] and l["chars"][0]["size"] == 14:
+            l["x1"] = 540  # 正文行都排到右边距
+    expected = ("In 1971, as the Vietnam War was heading into its sixteenth year, Robert Steele from "
+                "Connecticut made a discovery. Follow-up research revealed the truth.\n\n"
+                "It stunned the American public.")
+    assert english_buddy.clean_lines(lines) == expected

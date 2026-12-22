@@ -136,6 +136,25 @@ python english_buddy.py ingest ../data/exam-vocabulary.csv ecdict-exam
 | POST | `/api/articles/restore` | 再次推荐：取消全部略过，并抓取一次新文章 |
 | POST | `/api/fetch` | 后台抓 RSS（异步，不阻塞） |
 | GET | `/api/fetch/status` | 抓取进度 |
+| GET | `/api/mybooks` | 我上传的书（状态 `parsing` / `ready` / `failed`、解析进度、收藏句数、生词数） |
+| POST | `/api/mybooks` | 上传 PDF：请求体是文件内容，文件名放在请求头 `X-Filename`（URL 编码）；不支持的书返回 400 和原因，不保存文件 |
+| GET | `/api/mybooks/{id}` | 书的信息、目录、标注和阅读位置 |
+| GET | `/api/mybooks/{id}/pages?from=&to=` | 起始页码之间的页面文字，一次最多 300 页 |
+| DELETE | `/api/mybooks/{id}` | 删除书、文件、目录、页面、高亮和生词清单；收藏夹里的内容保留（出处显示「原书已删除」） |
+| POST | `/api/mybooks/{id}/marks` | `{kind: highlight, page_no, start, end, color, note, text}` 新增高亮；位置是这一页文字里的字符下标。收藏句子请走 `/api/collections/{id}/items` |
+| PATCH | `/api/mybooks/{id}/marks/{mark_id}` | `{color?, note?}` 修改颜色或笔记 |
+| DELETE | `/api/mybooks/{id}/marks/{mark_id}` | 删除一条标注；收藏句子的虚线标注被删除时，收藏夹里对应的内容一起删除 |
+| PUT | `/api/mybooks/{id}/position` | `{page_no}` 保存阅读位置 |
+| GET | `/api/mybooks/{id}/words` | 这本书的生词清单 |
+| GET | `/api/collections` | 收藏夹列表（默认收藏夹排最前，其余新的在前），每条带 `item_count`；第一次调用时自动创建「默认收藏夹」 |
+| POST | `/api/collections` | `{name}` 新建收藏夹，名称 1 到 40 个字符；重名或不合法返回 400 |
+| DELETE | `/api/collections/{id}` | 删除收藏夹和里面的全部内容（对应的书里虚线标注一起删除）；默认收藏夹返回 400，不存在返回 404 |
+| GET | `/api/collections/{id}/items` | 某个收藏夹的内容，新的在前；每条带 `book_exists`（原书是否还在） |
+| POST | `/api/collections/{id}/items` | `{text, book_id, page_no, start, end, meaning?}` 收藏一条：`kind` 由后端按文字形状判定（单词、词组 2 到 6 个英文单词、其余句子），原句和释义由后端生成（单词优先用词库；翻译卡片传入 `meaning` 时不再调用模型）；返回 `already`（之前已收藏）。书或收藏夹不存在 404，文字不合法 400，模型不可用 503 且不保存 |
+| DELETE | `/api/collections/items/{item_id}` | 删除一条收藏内容和它在书里的虚线标注；不存在返回 404 |
+| POST | `/api/word/study` | `{word, book_id, phonetic?, pos?, meaning?, sentence?}` 把读书时选中的词加入背词；词库里没有时写入词库（来源 `reader`），没有带释义时先请模型补全 |
+
+读书功能的文件保存在仓库的 `data/books/` 下，数据库只存文件名。上传时立即检查：不是 PDF、超过 50 MB、设有打开密码、没有文字层（扫描版）的文件都会被拒绝；解析在后台线程里进行，一本 246 页的书大约需要十几秒。
 
 文章源在 `FEEDS` 里（BBC Business / Technology / Science、Guardian、Ars Technica、ScienceDaily），**只抓标题+正文，不存图片**。
 
