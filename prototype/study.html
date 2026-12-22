@@ -48,7 +48,8 @@
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   }
   function paintProgress() {
-    var done = run.introduced.filter(function (id) { return (run.reps[id] || 0) >= 3; }).length;
+    var need = Study.passesNeeded(run);
+    var done = run.introduced.filter(function (id) { return (run.reps[id] || 0) >= need; }).length;
     var total = run.target || run.introduced.length || 0;
     var pct = total ? Math.round(done / total * 100) : 0;
     document.getElementById("progressText").textContent = (mode === "review" ? "复习完成 " : "当天已记忆 ") + done + " / " + total;
@@ -63,13 +64,12 @@
     var slots = (run.active || []).map(function (id, index) {
       var reps = run.reps[id] || 0;
       var now = index === place && taskNow;
-      var marks = [0, 1, 2].map(function (n) {
-        return "<i" + (n < reps ? ' class="is-on"' : "") + "></i>";
-      }).join("");
-      return '<span class="group-slot' + (now ? " is-now" : "") + '" aria-label="第 ' + (index + 1) + " 个，已通过 " + reps + ' 次">' + marks + "</span>";
+      var marks = "";
+      for (var n = 0; n < need; n++) marks += "<i" + (n < reps ? ' class="is-on"' : "") + "></i>";
+      return '<span class="group-slot' + (now ? " is-now" : "") + '" aria-label="第 ' + (index + 1) + " 个，已通过 " + reps + " 次，共需 " + need + ' 次">' + marks + "</span>";
     }).join("");
     document.getElementById("groupPips").innerHTML = run.active && run.active.length
-      ? '<p class="group-caption">本组 ' + run.active.length + " 个 · 第 " + (place + 1) + " 个 · 已通过 " + repsNow + " 次</p><div class=\"group-slots\">" + slots + "</div>"
+      ? '<p class="group-caption">本组 ' + run.active.length + " 个 · 第 " + (place + 1) + " 个 · 已通过 " + repsNow + " / " + need + " 次</p><div class=\"group-slots\">" + slots + "</div>"
       : "";
   }
   function showDone() {

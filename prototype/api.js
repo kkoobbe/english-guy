@@ -53,8 +53,15 @@ async function mustBackend(run, message) {
   }
 }
 
-// 后端的学习偏好（考试、行业、兴趣、每日新词、文章来源比例），保存时整体提交，缺的字段保持原值
+// 后端的学习偏好（考试、行业、兴趣、每日新词、文章来源比例、背词难度），缺的字段保持原值，只保存请求里传了的
 var profile = null;
+
+// 背词难度 → 过一个词需要的次数。难度取不到时按「易」
+var STUDY_PASSES = { hard: 3, medium: 2, easy: 1 };
+function studyPassNeed() {
+  var level = window.DB && DB.user && DB.user.studyDifficulty;
+  return STUDY_PASSES[level] || 1;
+}
 
 // GET /api/state → 取出学习偏好，写回 DB.user 供页面回填表单
 async function loadProfile() {
@@ -63,12 +70,14 @@ async function loadProfile() {
     try {
       var res = await request("/api/state");
       var u = res.user || {};
-      profile = { exam: u.exam, industry: u.industry, interests: u.interests, daily_new: u.daily_new, gen_ratio: res.gen_ratio };
+      profile = { exam: u.exam, industry: u.industry, interests: u.interests, daily_new: u.daily_new,
+        gen_ratio: res.gen_ratio, study_difficulty: res.study_difficulty || "easy" };
       window.DB.user.exam = u.exam;
       window.DB.user.dailyNew = u.daily_new;
       window.DB.user.interests = String(u.interests || "").split(",").filter(Boolean);
       fromBackend = true;
       window.DB.user.genRatio = res.gen_ratio;
+      window.DB.user.studyDifficulty = res.study_difficulty || "easy";
     } catch (err) {
       console.warn("[api.js] 后端不可用，学习偏好使用演示数据：（" + (err.message || err) + "）");
     }
@@ -80,8 +89,10 @@ async function loadProfile() {
         window.DB.user.exam = saved.exam;
         window.DB.user.dailyNew = saved.dailyNew;
       }
+      if (saved) window.DB.user.studyDifficulty = saved.studyDifficulty || "easy";
     } catch (e) {}
   }
+  if (!window.DB.user.studyDifficulty) window.DB.user.studyDifficulty = "easy";
   rememberProfile(window.DB.user);
   return window.DB.user;
 }
@@ -94,7 +105,7 @@ function rememberProfile(user) {
   user.exam = exam;
   user.dailyNew = daily;
   try {
-    localStorage.setItem("eg.profileLocal", JSON.stringify({ exam: exam, dailyNew: daily }));
+    localStorage.setItem("eg.profileLocal", JSON.stringify({ exam: exam, dailyNew: daily, studyDifficulty: user.studyDifficulty || "easy" }));
   } catch (e) {}
 }
 
@@ -275,7 +286,7 @@ async function fetchStats() {
   return { code: 0, data: window.DB.stats };
 }
 
-// POST /api/profile { exam, industry, interests, daily_new } → { ok }
+// POST /api/profile { exam, industry, interests, daily_new, gen_ratio, study_difficulty } → { ok }
 async function updateProfile(patch) {
   var save = async function () {
     Object.assign(window.DB.user, patch);
@@ -283,6 +294,8 @@ async function updateProfile(patch) {
     rememberProfile(window.DB.user);
     return { code: 0, data: window.DB.user };
   };
+  // 演示模式或后端不可用：背词难度只保存在浏览器本地
+  if (patch.study_difficulty !== undefined) window.DB.user.studyDifficulty = patch.study_difficulty;
   if (DATA_SOURCE === "demo") {
     await delay(600);
     if (patch.gen_ratio !== undefined) window.DB.user.genRatio = patch.gen_ratio;
@@ -297,7 +310,8 @@ async function updateProfile(patch) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    profile = { exam: payload.exam, industry: payload.industry, interests: payload.interests, daily_new: payload.daily_new, gen_ratio: payload.gen_ratio };
+    profile = { exam: payload.exam, industry: payload.industry, interests: payload.interests, daily_new: payload.daily_new,
+      gen_ratio: payload.gen_ratio, study_difficulty: payload.study_difficulty };
     if (patch.gen_ratio !== undefined) window.DB.user.genRatio = patch.gen_ratio;
   } catch (err) {
     console.warn("[api.js] 后端不可用，学习偏好只保存在本次浏览中：（" + (err.message || err) + "）");
@@ -327,6 +341,7 @@ window.API = {
   restoreArticles,
   fetchStats,
   updateProfile,
+  studyPassNeed,
 };
 
 /* ================= 以下为词库 / 图谱 / 兴趣 / AI 演示相关接口桩 =================

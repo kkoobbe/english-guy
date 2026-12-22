@@ -1,4 +1,5 @@
-/* 今日学习。词库选择、7 词一组、答对 3 次后当天不再出现。
+/* 今日学习。词库选择、7 词一组、答满一定次数后当天不再出现。
+   次数由背词难度决定（难 3 次、中 2 次、易 1 次），在一组开始时记在 run.passNeed 里，中途改难度不影响这一组。
    默认只用浏览器里的演示单词。后端可用时，页面先调用 useDeck：这时单词、新词数和待复习数来自后端，
    答对的评分通过 /api/review 保存，答错的词记进词库页的错题本或半熟词本。 */
 var Study = (function () {
@@ -292,12 +293,17 @@ var Study = (function () {
     var waiting = reviewIds(examId).length;
     return { mastered: mastered, total: words.length, waiting: waiting };
   }
+  // 过一个词需要的次数。功能上线前开始的旧过程没有 passNeed，按 3 次
+  function passesNeeded(run) {
+    return run.passNeed || 3;
+  }
   function refill(run) {
-    var active = (run.active || []).filter(function (id) { return (run.reps[id] || 0) < 3; });
+    var need = passesNeeded(run);
+    var active = (run.active || []).filter(function (id) { return (run.reps[id] || 0) < need; });
     if (run.mode === "review") {
       run.pool.forEach(function (id) {
         if (active.length >= 7) return;
-        if (active.indexOf(id) === -1 && (run.reps[id] || 0) < 3) active.push(id);
+        if (active.indexOf(id) === -1 && (run.reps[id] || 0) < need) active.push(id);
       });
     } else {
       while (active.length < 7 && run.introduced.length < run.target) {
@@ -318,9 +324,10 @@ var Study = (function () {
   }
   function topUp(run) {
     if (run.mode === "review") {
+      var need = passesNeeded(run);
       run.pool.forEach(function (id) {
         if (run.active.length >= 7) return;
-        if (run.active.indexOf(id) === -1 && (run.reps[id] || 0) < 3) {
+        if (run.active.indexOf(id) === -1 && (run.reps[id] || 0) < need) {
           run.active.push(id);
           run.tasks.push({ id: id, kind: "choice" });
         }
@@ -357,8 +364,9 @@ var Study = (function () {
       if (!task || task.kind !== "spell" || Number(task.id) !== Number(id)) return;
     }
     var other = null;
+    var need = passesNeeded(run);
     run.active.some(function (item) {
-      if (Number(item) !== Number(id) && (run.reps[item] || 0) < 3) { other = item; return true; }
+      if (Number(item) !== Number(id) && (run.reps[item] || 0) < need) { other = item; return true; }
       return false;
     });
     if (other != null) run.tasks.splice(run.cursor, 0, { id: other, kind: "choice" });
@@ -377,6 +385,7 @@ var Study = (function () {
       cursor: 0,
       phase: "choice",
       taught: {},
+      passNeed: (window.API && API.studyPassNeed) ? API.studyPassNeed() : 1,
     };
     if (mode === "review") {
       run.introduced = ids.slice();
@@ -414,7 +423,8 @@ var Study = (function () {
       }
       if (run.mode === "new" && !run.taught) {
         run.taught = {};
-        run.tasks = run.active.filter(function (id) { return (run.reps[id] || 0) < 3; }).map(function (id) {
+        var need = passesNeeded(run);
+        run.tasks = run.active.filter(function (id) { return (run.reps[id] || 0) < need; }).map(function (id) {
           return { id: id, kind: "learn" };
         });
         run.cursor = 0;
@@ -516,7 +526,7 @@ var Study = (function () {
     var doneStatus = run.mode === "review" ? "mastered" : "today";
     var word = wordById(id);
     saveRecord(run.exam, id, {
-      status: doneStatus, reps: 3, day: today(), lastResult: "ok", priority: false,
+      status: doneStatus, reps: passesNeeded(run), day: today(), lastResult: "ok", priority: false,
       head: word && word.head, meaning: word && word.meaning,
     });
     if (isLive(run.exam)) {
@@ -535,10 +545,11 @@ var Study = (function () {
   }
   function settle(run, id) {
     if (!run.tasks.length) {
-      var unfinished = run.active.filter(function (item) { return (run.reps[item] || 0) < 3; });
+      var need = passesNeeded(run);
+      var unfinished = run.active.filter(function (item) { return (run.reps[item] || 0) < need; });
       if (!unfinished.length) {
         var pending = run.mode === "review"
-          ? run.pool.some(function (item) { return (run.reps[item] || 0) < 3; })
+          ? run.pool.some(function (item) { return (run.reps[item] || 0) < need; })
           : run.introduced.length < run.target;
         if (!pending) return true;
         refill(run);
@@ -582,7 +593,7 @@ var Study = (function () {
       run.tasks.push({ id: id, kind: "choice" });
     } else {
       run.reps[id] = (run.reps[id] || 0) + 1;
-      if (run.reps[id] >= 3) {
+      if (run.reps[id] >= passesNeeded(run)) {
         finishWord(run, id);
         topUp(run);
       } else {
@@ -655,6 +666,7 @@ var Study = (function () {
     currentTask: currentTask,
     choicesFor: choicesFor,
     answer: answer,
+    passesNeeded: passesNeeded,
     weakWords: weakWords,
     wordById: wordById,
   };
