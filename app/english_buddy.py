@@ -13,6 +13,8 @@ English Buddy —— 英语学习产品 Baseline（无 AI 依赖）
   python3 english_buddy.py                 # 启动，浏览器打开 http://127.0.0.1:8777（原型页面 + /api 接口）
   python3 english_buddy.py ingest ecdict.csv [版本说明]   # 导入 ECDICT 的考试词
   python3 english_buddy.py fetch           # 只抓一次文章（RSS）
+  python3 english_buddy.py fetch-roots ../data/wiktionary-roots.json        # 抓取 Wiktionary 的构词分类（需要联网）
+  python3 english_buddy.py ingest-roots <morphynet.tsv> <wiktionary.json>   # 导入词根词缀关系
 
 依赖：Python 3.11+，FastAPI，uvicorn，SQLAlchemy 2.x。数据库操作统一放在 db/ 目录，
 HTTP 接口在 api.py。
@@ -1614,8 +1616,192 @@ def vocab_graph(user_id=1) -> dict:
                       "books": own or ["other"], "learned": w["id"] in learned})
     return {"books": books, "words": words}
 
+
+# --------------------------------------------------------------------------
+# 10. 知识图谱：词根词缀关系
+#    数据来自 MorphyNet（派生关系）和 Wiktionary 的构词分类（前缀、后缀、词源词根）。
+# --------------------------------------------------------------------------
+WIKTIONARY_API = "https://en.wiktionary.org/w/api.php"
+RELATION_LIMIT = 30                                     # 每种类型的连线最多返回多少条
+INFLECTION_SUFFIXES = {"s", "es", "ies", "ed", "ing"}   # MorphyNet 里混有的屈折变化，导入时跳过
+
+_ROOT_CATEGORY = "English terms "
+_ROOT_KINDS = (
+    ("prefixed with ", "prefix"),
+    ("suffixed with ", "suffix"),
+    ("derived from the Proto-Indo-European root ", "root"),
+)
+
+
+def root_category(category):
+    """Wiktionary 的分类名 → (关系类型, 词缀或词根的写法)；不是构词分类时返回 None。"""
+    if not category.startswith(_ROOT_CATEGORY):
+        return None
+    rest = category[len(_ROOT_CATEGORY):]
+    for prefix, kind in _ROOT_KINDS:
+        if rest.startswith(prefix):
+            return kind, rest[len(prefix):]
+    return None
+
+
+def _wiktionary_query(params):
+    """请求一次 Wiktionary 接口并返回 JSON；网络出错时稍等后重试，几次都失败才报错。"""
+    query = urllib.parse.urlencode({"format": "json", "formatversion": "2", **params})
+    last = None
+    for attempt in range(8):
+        try:
+            req = urllib.request.Request(WIKTIONARY_API + "?" + query, headers={
+                "User-Agent": "EnglishBuddy/0.1 (vocabulary study; local use)",
+            })
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception as e:
+            last = e
+            time.sleep(min(60, 5 * 2 ** attempt))
+    raise RuntimeError(f"Wiktionary 请求失败：{last}\n网络恢复后在同一条命令里用同一个输出文件重跑，会接着上次的进度继续。")
+
+
+def _word_categories(titles):
+    """一批词（至多 50 个）各自属于的构词分类，返回 {小写词头: [分类名]}；没有构词分类的词对应空列表。"""
+    found = {}
+    params = {"action": "query", "prop": "categories", "titles": "|".join(titles),
+              "cllimit": "max", "clshow": "!hidden"}
+    while True:
+        data = _wiktionary_query(params)
+        for page in data.get("query", {}).get("pages", []):
+            if page.get("missing"):
+                continue
+            names = found.setdefault(page["title"].lower(), [])
+            for cat in page.get("categories", []):
+                name = cat["title"][len("Category:"):]
+                if root_category(name) and name not in names:
+                    names.append(name)
+        cont = data.get("continue")
+        if not cont:
+            return found
+        params.update(cont)
+
+
+def fetch_roots(path):
+    """按词库里的词分批查询 Wiktionary 的构词分类，存成 JSON 文件（需要联网）。
+    每查完一批就把进度写进文件，所以中途断网后用同一个文件重跑，会接着上次的进度继续。
+    返回有构词分类的词数。"""
+    heads = [w["head"] for w in db.vocab_graph_words()]
+    categories, fetched_at = {}, date.today().isoformat()
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as handle:
+            old = json.load(handle)
+        categories = old.get("categories", {})
+        fetched_at = old.get("fetched_at", fetched_at)
+        if categories:
+            print(f"接着上次的进度继续：已经查过 {len(categories)} 个词")
+
+    def save():
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"source": "Wiktionary", "fetched_at": fetched_at, "categories": categories},
+                      handle, ensure_ascii=False, indent=0)
+
+    for start in range(0, len(heads), 50):
+        batch = [h for h in heads[start:start + 50] if h not in categories]
+        if batch:
+            categories.update(_word_categories(batch))
+            save()
+            time.sleep(0.2)
+        if start % 1000 == 0:
+            print(f"已查询 {min(start + 50, len(heads))} / {len(heads)} 个词")
+    print(f"抓取完成：{len(heads)} 个词里有构词分类的 {sum(1 for v in categories.values() if v)} 个，已存入 {path}")
+    return len(categories)
+
+
+def ingest_roots(morphynet_path, wiktionary_path):
+    """把 MorphyNet 的派生关系和 fetch-roots 抓到的构词分类写入 word_relation（不联网，可以重复执行）。"""
+    id_by_head = {w["head"]: w["id"] for w in db.vocab_graph_words()}
+    rows, seen, skipped_inflection = [], set(), 0
+
+    def add(head, kind, name, base_head=None):
+        word_id = id_by_head.get(head.lower())
+        if word_id is None:
+            return
+        base_id = id_by_head.get(base_head.lower()) if base_head else None
+        key = (word_id, kind, name, base_id)
+        if key not in seen:
+            seen.add(key)
+            rows.append({"word_id": word_id, "kind": kind, "name": name, "base_word_id": base_id})
+
+    # MorphyNet：每行是 基词、派生词、基词词性、派生词词性、词缀、prefix 或 suffix
+    with open(morphynet_path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) != 6:
+                continue
+            base, derived, _, _, affix, affix_kind = parts
+            if affix_kind == "suffix" and affix in INFLECTION_SUFFIXES:
+                skipped_inflection += 1
+                continue
+            add(derived, "derive", affix, base)
+
+    # Wiktionary：抓取结果里的分类名
+    with open(wiktionary_path, "r", encoding="utf-8") as handle:
+        fetched = json.load(handle)
+    for head, cats in fetched.get("categories", {}).items():
+        for cat in cats:
+            parsed = root_category(cat)
+            if parsed:
+                add(head, parsed[0], parsed[1])
+
+    count = db.replace_word_relations(rows)
+    by_kind = {}
+    for row in rows:
+        by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
+    words_with = len({row["word_id"] for row in rows})
+    print(f"导入完成：word_relation 共 {count} 行，涉及 {words_with} 个词")
+    print("各类型行数：" + "，".join(f"{k} {by_kind[k]}" for k in ("derive", "prefix", "suffix", "root") if k in by_kind))
+    print(f"跳过屈折变化 {skipped_inflection} 条")
+    return {"rows": count, "words": words_with, "by_kind": by_kind, "skipped_inflection": skipped_inflection}
+
+
+def vocab_relations(word_id, user_id=1):
+    """一个词的词根词缀关系：它自己的派生、前缀、后缀、词源词根，以及和它相连的词库里的词。
+    每种类型的连线最多返回 RELATION_LIMIT 条；词不存在时返回 None。"""
+    word = db.word_by_id(word_id)
+    if word is None:
+        return None
+    found = db.word_relations(word_id, user_id)
+    info = {"derive": [], "prefix": [], "suffix": [], "root": []}
+    seen = set()
+    for row in found["own"]:
+        if row["kind"] not in info or (row["kind"], row["name"], row["base_word_id"]) in seen:
+            continue
+        seen.add((row["kind"], row["name"], row["base_word_id"]))
+        if row["kind"] == "derive":
+            base = db.word_by_id(row["base_word_id"]) if row["base_word_id"] is not None else None
+            info["derive"].append({"name": row["name"], "base": {"id": base["id"], "head": base["head"]} if base else None})
+        else:
+            info[row["kind"]].append(row["name"])
+    for kind in ("prefix", "suffix", "root"):
+        info[kind].sort()
+    links, more = {}, {}
+    for kind in ("derive", "prefix", "root"):
+        items = [{"id": l["word_id"], "head": l["head"], "via": l["name"], "learned": l["learned"]}
+                 for l in found["links"] if l["kind"] == kind]
+        more[kind] = max(0, len(items) - RELATION_LIMIT)
+        links[kind] = items[:RELATION_LIMIT]
+    return {"word": {"id": word["id"], "head": word["head"]}, "info": info, "links": links, "more": more}
+
 def main():
     init_db()
+    if len(sys.argv) > 1 and sys.argv[1] == "fetch-roots":
+        if len(sys.argv) < 3:
+            print("用法: python3 english_buddy.py fetch-roots <输出文件>")
+            return
+        fetch_roots(sys.argv[2])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "ingest-roots":
+        if len(sys.argv) < 4:
+            print("用法: python3 english_buddy.py ingest-roots <morphynet.tsv> <wiktionary.json>")
+            return
+        ingest_roots(sys.argv[2], sys.argv[3])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "ingest":
         if len(sys.argv) < 3:
             print("用法: python english_buddy.py ingest <ecdict.csv> [版本说明]")

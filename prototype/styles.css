@@ -1316,3 +1316,25 @@ a.bk-row-title:hover { color: var(--accent); }
 .graph-detail .vg-state { margin: 14px 0; font-size: 14px; color: var(--text-sub); }
 .graph-detail .vg-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--text); vertical-align: -1px; }
 .graph-detail .vg-legend i.is-learned { background: var(--accent); }
+
+/* 知识图谱：词根词缀关系连线（派生、同前缀、同词源词根） */
+.cv-svg.has-sel .vg-node.is-link { opacity: 1; }
+.cv-svg.has-sel .vg-node.is-link circle { stroke: var(--text); stroke-width: 1.5px; }
+.vg-links { pointer-events: none; }
+.vg-link { pointer-events: stroke; stroke-width: 2.2px; stroke-linecap: round; cursor: pointer; }
+.vg-link.is-derive { stroke: var(--accent); }
+.vg-link.is-prefix { stroke: var(--text); stroke-dasharray: 9 5; }
+.vg-link.is-root { stroke: var(--text-sub); stroke-dasharray: 2 5; }
+.vg-link:hover { stroke-width: 4px; }
+.vg-foot { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: var(--text-sub); }
+.vg-foot .vg-swatch { display: inline-block; width: 26px; height: 0; margin: 0 5px 3px 0; border-top: 2px solid; vertical-align: middle; }
+.vg-foot .vg-swatch.is-derive { border-color: var(--accent); }
+.vg-foot .vg-swatch.is-prefix { border-top-style: dashed; border-color: var(--text); }
+.vg-foot .vg-swatch.is-root { border-top-style: dotted; border-color: var(--text-sub); }
+.graph-detail .vg-info { margin: 8px 0; font-size: 14px; }
+.graph-detail .vg-info b { color: var(--accent); font-family: var(--font-mono); }
+.graph-detail .vg-jumps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.graph-detail .vg-jump { padding: 2px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); font-size: 14px; cursor: pointer; }
+.graph-detail .vg-jump:hover { border-color: var(--text); }
+.graph-detail .vg-jump.is-learned { border-color: var(--accent); color: var(--accent); }
+.graph-detail .vg-more { align-self: center; font-size: 13px; color: var(--text-sub); }

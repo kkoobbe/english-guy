@@ -91,6 +91,29 @@ python english_buddy.py ingest ../data/exam-vocabulary.csv ecdict-exam
 
 考试标签从 CSV 的 `tag` 字段读取（考研标签 `ky` 记为 `kaoyan`）。词条使用 ECDICT 的 MIT 许可，© Linwei。不导入 `frq`、柯林斯星级和牛津标记。word-atlas 仍只作为后续补充，这次不导入。
 
+### 词根词缀关系
+
+知识图谱的连线来自两个开放数据来源：
+
+| 来源 | 提供的内容 | 许可 |
+|---|---|---|
+| [MorphyNet](https://github.com/kbatsuren/MorphyNet)（`eng.derivational.v1.tsv`） | 派生关系：哪个词由哪个词加词缀派生而来 | CC BY-SA 3.0 |
+| [Wiktionary](https://en.wiktionary.org/) 的构词分类 | 每个词带的前缀、后缀，以及所属的词源词根 | CC BY-SA 4.0 |
+
+两个来源的许可是「署名、相同方式共享」，所以由它们派生出来的关系数据（数据库里的 `word_relation` 表、抓取结果文件）也按同样的许可共享。MorphyNet 的仓库里只在说明文字中写了许可，没有单独的许可文件。两个来源都不能拆分拉丁借词，import、predict 这类词没有拆分结果。
+
+两个文件都不放进仓库。在 `app/` 下分两步执行：
+
+```bash
+# 第一步：抓取词库里每个词的构词分类（需要联网，结果存成文件）
+python english_buddy.py fetch-roots ../data/wiktionary-roots.json
+
+# 第二步：导入两个来源的关系（不联网，可以重复执行，每次先清空再写入）
+python english_buddy.py ingest-roots ../data/eng.derivational.v1.tsv ../data/wiktionary-roots.json
+```
+
+第一步从 Wiktionary 的接口按词查询分类，每批 50 个词，一万多个词要发一千多次请求，进度会显示在屏幕上。需要代理时设置环境变量 `HTTPS_PROXY`。中途断网时，用同一条命令、同一个输出文件重跑，会接着上次的进度继续。
+
 ## 参与开发
 
 开发流程、Git 操作和文档维护规则见[维护规范](维护规范.md)。

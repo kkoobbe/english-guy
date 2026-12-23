@@ -1,6 +1,6 @@
 """表结构定义。列的类型和默认值与现有 english_buddy.db 的表保持一致。"""
 
-from sqlalchemy import Boolean, Column, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import declarative_base
 
 Base = declarative_base()
@@ -237,6 +237,23 @@ class CollectionItem(Base):
     end = Column(Integer)                              # 终点不包含在内
     mark_id = Column(Integer)
     created_at = Column(String)                        # ISO 格式的时间
+
+
+class WordRelation(Base):
+    """词库里的词在构词上的归属：派生（基词、词缀）、前缀、后缀、词源词根。全局字典数据，由命令行导入。
+    同前缀、同词源词根的连线不单独存，查询时按 kind 加 name 分组得到。"""
+
+    __tablename__ = "word_relation"
+    __table_args__ = (
+        Index("ix_word_relation_word", "word_id", "kind"),
+        Index("ix_word_relation_name", "kind", "name"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    word_id = Column(Integer)                           # 词号
+    kind = Column(String)                               # derive 派生、prefix 前缀、suffix 后缀、root 词源词根
+    name = Column(String)                               # 词缀或词根的写法，例如 or、inter-、*per- (fare)
+    base_word_id = Column(Integer)                      # 仅派生关系使用：基词的词号。基词不在词库里时为空
 
 
 def to_dict(obj):

@@ -127,3 +127,8 @@ __all__ += ["collected_sentences", "noted_marks", "studied_words", "word_positio
 from .queries import studied_word_ids, vocab_graph_words
 
 __all__ += ["studied_word_ids", "vocab_graph_words"]
+
+from .models import WordRelation
+from .queries import replace_word_relations, word_relations
+
+__all__ += ["WordRelation", "replace_word_relations", "word_relations"]
