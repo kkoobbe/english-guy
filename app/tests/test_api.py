@@ -5,6 +5,7 @@
 """
 
 import csv
+import json
 import os
 import re
 import sys
@@ -1073,3 +1074,96 @@ def test_vocab_graph_marks_learned_words():
     assert words[wid]["head"] == "sensor" and words[wid]["learned"] is True
     assert "cet6" in words[wid]["books"] and "meaning" in words[wid]
     assert any(not w["learned"] for w in words.values())
+
+
+# ---------- 知识图谱：词根词缀关系 ----------
+def _ingest_roots(morphynet_rows, categories):
+    """用临时的 MorphyNet 文件和 Wiktionary 抓取文件导入关系；返回导入结果。"""
+    mpath = os.path.join(TMP_DIR, "morphynet.tsv")
+    wpath = os.path.join(TMP_DIR, "wiktionary.json")
+    with open(mpath, "w", encoding="utf-8") as f:
+        f.write("\n".join(morphynet_rows) + "\n")
+    with open(wpath, "w", encoding="utf-8") as f:
+        json.dump({"source": "Wiktionary", "categories": categories}, f)
+    return english_buddy.ingest_roots(mpath, wpath)
+
+
+MORPHYNET_ROWS = [
+    "maintain\tmaintenance\tV\tN\tance\tsuffix",   # 基词和派生词都在词库里
+    "sense\tsensor\tN\tN\tor\tsuffix",             # 基词不在词库里
+    "sensor\tsensors\tN\tN\ts\tsuffix",            # 屈折变化，跳过
+    "moon\tmonth\tN\tN\tth\tsuffix",               # 派生词不在词库里
+]
+WIKTIONARY_CATS = {
+    "signal": ["English terms prefixed with sen-", "English lemmas"],
+    "sensor": ["English terms prefixed with sen-", "English terms suffixed with -or (agent noun)"],
+    "predict": ["English terms derived from the Proto-Indo-European root *deyḱ-"],
+    "reduce": ["English terms derived from the Proto-Indo-European root *deyḱ-", "English verbs"],
+}
+
+
+def test_ingest_roots_skips_inflection_and_repeats_identically():
+    first = _ingest_roots(MORPHYNET_ROWS, WIKTIONARY_CATS)
+    before = db.word_relations(_word_id("maintenance"), 1)
+    second = _ingest_roots(MORPHYNET_ROWS, WIKTIONARY_CATS)
+    assert first["rows"] == second["rows"] == 7
+    assert first["skipped_inflection"] == 1
+    assert db.word_relations(_word_id("maintenance"), 1) == before
+    # maintenance 由 maintain 派生，记下基词的词号；sensor 的基词 sense 不在词库里，base_word_id 为空
+    assert {"kind": "derive", "name": "ance", "base_word_id": _word_id("maintain")} in before["own"]
+    sensor = db.word_relations(_word_id("sensor"), 1)["own"]
+    assert {"kind": "derive", "name": "or", "base_word_id": None} in sensor
+    assert {"kind": "prefix", "name": "sen-", "base_word_id": None} in sensor
+    assert {"kind": "suffix", "name": "-or (agent noun)", "base_word_id": None} in sensor
+    # 不是构词分类的分类名不导入；sensors、month 不在词库里，也不导入
+    assert not any(r["name"] in ("s", "th") for r in db.word_relations(_word_id("sensor"), 1)["own"])
+    with db.Session() as s:
+        assert s.scalar(select(db.WordRelation.id).where(db.WordRelation.name == "th")) is None
+
+
+def test_vocab_relations_lists_links_and_info():
+    _ingest_roots(MORPHYNET_ROWS, WIKTIONARY_CATS)
+    sensor = _learn("sensor")
+    body = client.get(f"/api/vocab/relations?word_id={_word_id('maintenance')}").json()
+    assert body["word"] == {"id": _word_id("maintenance"), "head": "maintenance"}
+    assert body["info"]["derive"] == [{"name": "ance", "base": {"id": _word_id("maintain"), "head": "maintain"}}]
+    # 是否学过和其他测试里的操作保持一致：有学习记录且状态不是 new 才算学过
+    maintain = db.user_word(1, _word_id("maintain"))
+    assert body["links"]["derive"] == [{"id": _word_id("maintain"), "head": "maintain", "via": "ance",
+                                        "learned": bool(maintain) and maintain["state"] != "new"}]
+    assert body["more"] == {"derive": 0, "prefix": 0, "root": 0}
+
+    # 基词这一头：maintain 连着由它派生的词
+    body = client.get(f"/api/vocab/relations?word_id={_word_id('maintain')}").json()
+    assert [l["head"] for l in body["links"]["derive"]] == ["maintenance"]
+
+    # 同前缀、同词源词根：signal 和 sensor 都带 sen-；predict 和 reduce 同属 *deyḱ-
+    body = client.get(f"/api/vocab/relations?word_id={_word_id('signal')}").json()
+    assert body["info"]["prefix"] == ["sen-"]
+    assert body["links"]["prefix"] == [{"id": sensor, "head": "sensor", "via": "sen-", "learned": True}]
+    body = client.get(f"/api/vocab/relations?word_id={_word_id('predict')}").json()
+    assert body["info"]["root"] == ["*deyḱ-"]
+    assert [l["head"] for l in body["links"]["root"]] == ["reduce"]
+    # 后缀只在详情里列出，不连线
+    body = client.get(f"/api/vocab/relations?word_id={sensor}").json()
+    assert body["info"]["suffix"] == ["-or (agent noun)"] and body["links"].get("suffix") is None
+
+
+def test_vocab_relations_word_without_relations_and_unknown_word():
+    _ingest_roots(MORPHYNET_ROWS, WIKTIONARY_CATS)
+    body = client.get(f"/api/vocab/relations?word_id={_word_id('budget')}").json()
+    assert body["info"] == {"derive": [], "prefix": [], "suffix": [], "root": []}
+    assert all(body["links"][k] == [] for k in body["links"])
+    assert client.get("/api/vocab/relations?word_id=999999").status_code == 404
+
+
+def test_vocab_relations_limits_each_kind_to_30():
+    words = client.get("/api/vocab/graph").json()["words"]
+    first, others = words[0], words[1:]
+    rows = [{"word_id": first["id"], "kind": "prefix", "name": "re-", "base_word_id": None}]
+    rows += [{"word_id": w["id"], "kind": "prefix", "name": "re-", "base_word_id": None} for w in others]
+    db.replace_word_relations(rows)
+    body = client.get(f"/api/vocab/relations?word_id={first['id']}").json()
+    assert len(body["links"]["prefix"]) == 30
+    assert body["more"]["prefix"] == len(others) - 30
+    _ingest_roots(MORPHYNET_ROWS, WIKTIONARY_CATS)

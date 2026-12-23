@@ -834,9 +834,14 @@ async function locateWord(wordId) {
 async function fetchVocabGraph() {
   return mustBackend(function () { return request("/api/vocab/graph"); });
 }
+// GET /api/vocab/relations?word_id= → { word, info, links, more }：一个词的词根词缀关系。没有演示数据
+async function fetchVocabRelations(wordId) {
+  return mustBackend(function () { return request("/api/vocab/relations?word_id=" + Number(wordId)); }, "这个词不在词库里");
+}
 
 Object.assign(window.API, {
   fetchStudyGraph,
   locateWord,
   fetchVocabGraph,
+  fetchVocabRelations,
 });

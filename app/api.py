@@ -465,5 +465,14 @@ def get_vocab_graph():
     """知识图谱用的全部单词：编号、拼写、释义、所属词书和是否学过。"""
     return buddy.vocab_graph()
 
+
+@app.get("/api/vocab/relations")
+def get_vocab_relations(word_id: int):
+    """一个词的词根词缀关系：它自己的派生、前缀、后缀、词源词根，以及和它相连的词库里的词。"""
+    found = buddy.vocab_relations(word_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return found
+
 # ---------- 原型静态页面：挂在根路径，放在接口之后，避免抢掉 /api/ 的请求 ----------
 app.mount("/", StaticFiles(directory=PROTOTYPE_DIR, html=True), name="prototype")

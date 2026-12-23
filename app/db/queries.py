@@ -13,7 +13,7 @@ from sqlalchemy import and_, delete, func, insert, or_, select, update
 
 from .models import (
     AnswerLog, Article, ArticleStatus, Book, BookChapter, BookHighlight, BookPage, BookWord, Collection,
-    CollectionItem, ModelAnswer, SavedExerciseSet, User, UserSetting, UserWord, Word, to_dict,
+    CollectionItem, ModelAnswer, SavedExerciseSet, User, UserSetting, UserWord, Word, WordRelation, to_dict,
 )
 from .session import Session
 
@@ -898,6 +898,68 @@ def vocab_graph_words() -> list:
     with Session() as s:
         rows = s.scalars(select(Word).order_by(Word.head)).all()
     return [{"id": w.id, "head": w.head, "meaning": w.meaning or "", "exams": w.exams or ""} for w in rows]
+
+
+# ---------- 知识图谱：词根词缀关系 ----------
+def replace_word_relations(rows) -> int:
+    """清空 word_relation 后写入全部关系行（字段字典的列表）。返回写入的行数。"""
+    with Session() as s, s.begin():
+        s.execute(delete(WordRelation))
+        if rows:
+            s.execute(insert(WordRelation), list(rows))
+    return len(rows)
+
+
+def word_relations(word_id, user_id) -> dict:
+    """一个词自己的关系行，以及和它相连的词库里其他词。
+
+    连线的规则：派生是它的基词、由它派生的词、以及和它由同一个基词派生的词；
+    同前缀、同词源词根是带有相同写法的其他词。返回 {"own": [...], "links": [...]}，
+    own 是 {kind, name, base_word_id}，links 是 {word_id, head, kind, name, learned}。
+    """
+    rel = WordRelation
+    learned = select(UserWord.word_id).where(UserWord.user_id == user_id, UserWord.state != "new")
+    with Session() as s:
+        own = [{"kind": r[0], "name": r[1], "base_word_id": r[2]} for r in s.execute(
+            select(rel.kind, rel.name, rel.base_word_id).where(rel.word_id == word_id)).all()]
+        bases = sorted({r["base_word_id"] for r in own if r["base_word_id"] is not None})
+        by_kind = {}
+        for r in own:
+            if r["kind"] in ("prefix", "root"):
+                by_kind.setdefault(r["kind"], set()).add(r["name"])
+        pairs = []
+        conds = []
+        if bases:
+            # 基词本身
+            stmt = (select(Word.id, Word.head, rel.name).join(rel, rel.word_id == word_id)
+                    .where(Word.id == rel.base_word_id))
+            for wid, head, name in s.execute(stmt).all():
+                pairs.append({"word_id": wid, "head": head, "kind": "derive", "name": name, "base_word_id": None})
+            conds.append(rel.base_word_id.in_(bases))
+        conds.append(rel.base_word_id == word_id)      # 由它派生的词
+        if conds:
+            stmt = (select(rel.word_id, Word.head, rel.name, rel.base_word_id)
+                    .join(Word, Word.id == rel.word_id)
+                    .where(rel.kind == "derive", rel.word_id != word_id, or_(*conds)))
+            for wid, head, name, base in s.execute(stmt).all():
+                pairs.append({"word_id": wid, "head": head, "kind": "derive", "name": name, "base_word_id": base})
+        for kind, names in by_kind.items():
+            stmt = (select(rel.word_id, Word.head, rel.name)
+                    .join(Word, Word.id == rel.word_id)
+                    .where(rel.kind == kind, rel.name.in_(names), rel.word_id != word_id))
+            for wid, head, name in s.execute(stmt).all():
+                pairs.append({"word_id": wid, "head": head, "kind": kind, "name": name, "base_word_id": None})
+        known = set()
+        if pairs:
+            known = set(s.scalars(learned.where(UserWord.word_id.in_([p["word_id"] for p in pairs]))).all())
+    links, seen = [], set()
+    for p in sorted(pairs, key=lambda p: (p["head"], p["name"])):
+        key = (p["kind"], p["word_id"])
+        if key not in seen:
+            seen.add(key)
+            p["learned"] = p["word_id"] in known
+            links.append(p)
+    return {"own": own, "links": links}
 
 
 def studied_word_ids(user_id) -> set:

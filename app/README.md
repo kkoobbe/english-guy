@@ -108,6 +108,17 @@ python english_buddy.py ingest ../data/exam-vocabulary.csv ecdict-exam
 
 导入后词库页按五个考试各显示一本词表；`GET /api/state` 的 `exams` 里能看到词数。例句仍为空，等以后用 word-atlas 按词头补充。
 
+### 导入词根词缀关系
+
+知识图谱的连线需要先导入关系数据，来源、许可和两条命令的说明见仓库根目录 `README.md` 的「词根词缀关系」一节。在 `app/` 下执行：
+
+```bash
+python english_buddy.py fetch-roots ../data/wiktionary-roots.json                           # 抓取 Wiktionary 的构词分类（需要联网）
+python english_buddy.py ingest-roots ../data/eng.derivational.v1.tsv ../data/wiktionary-roots.json   # 导入关系
+```
+
+导入前先清空 `word_relation` 表，所以可以重复执行。没有导入时，知识图谱仍能显示全部单词，只是点中一个词后详情里写「没有找到相关的词」。
+
 ---
 
 ## 5. API
@@ -155,7 +166,8 @@ python english_buddy.py ingest ../data/exam-vocabulary.csv ecdict-exam
 | POST | `/api/word/study` | `{word, book_id, phonetic?, pos?, meaning?, sentence?}` 把读书时选中的词加入背词；词库里没有时写入词库（来源 `reader`），没有带释义时先请模型补全 |
 | GET | `/api/study-graph` | 个人学习图谱：返回 `nodes` 和 `edges`。节点有词（背过的词，且只带至少有一条连线的）、句子（收藏的句子）、笔记（带笔记的标注）三种；连线从句子或笔记指向词，`type` 为 `contains`（句子包含这个词）或 `mentions`（笔记提到这个词）。每次请求都按当前数据计算，不调用模型 |
 | GET | `/api/vocab/locate/{word_id}` | 一个词在词库里的位置：`exam`（所属考试）、`offset`（排序在它前面的词数，和 `/api/books/{exam}/words` 的分页一致）和 `word`（释义和学习状态）；词不存在或不在任何考试里返回 404 |
-| GET | `/api/vocab/graph` | 知识图谱用的全部单词：`books`（词书列表）和 `words`。每个词有 `id`、`head`、`meaning`、`books`（所属词书的编号列表，不属于任何词书时为 `["other"]`）和 `learned`（学过或正在学）。词与词之间没有连线 |
+| GET | `/api/vocab/graph` | 知识图谱用的全部单词：`books`（词书列表）和 `words`。每个词有 `id`、`head`、`meaning`、`books`（所属词书的编号列表，不属于任何词书时为 `["other"]`）和 `learned`（学过或正在学） |
+| GET | `/api/vocab/relations?word_id=<词号>` | 一个词的词根词缀关系：`word`（词号和拼写）、`info`（这个词自己的派生、前缀、后缀、词源词根）、`links`（和它相连的词库里的词，分 `derive` 派生、`prefix` 同前缀、`root` 同词源词根三组，每条含 `id`、`head`、`via` 依据、`learned`）、`more`（每种类型还有多少个没有列出）。每种类型最多返回 30 条，按对方拼写排序；后缀只在 `info` 里列出，不连线。词号不存在时返回 404 |
 
 读书功能的文件保存在仓库的 `data/books/` 下，数据库只存文件名。上传时立即检查：不是 PDF、超过 50 MB、设有打开密码、没有文字层（扫描版）的文件都会被拒绝；解析在后台线程里进行，一本 246 页的书大约需要十几秒。
 
