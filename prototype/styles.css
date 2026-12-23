@@ -1338,3 +1338,5 @@ a.bk-row-title:hover { color: var(--accent); }
 .graph-detail .vg-jump:hover { border-color: var(--text); }
 .graph-detail .vg-jump.is-learned { border-color: var(--accent); color: var(--accent); }
 .graph-detail .vg-more { align-self: center; font-size: 13px; color: var(--text-sub); }
+.vg-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text); cursor: pointer; white-space: nowrap; }
+.vg-toggle input { accent-color: var(--accent); margin: 0; }

@@ -102,6 +102,7 @@
           <input class="input" id="graph-q" type="search" placeholder="搜索单词或中文释义" aria-label="搜索单词" autocomplete="off">
           <div class="sg-results" id="graph-results" hidden></div>
         </div>
+        <label class="vg-toggle"><input type="checkbox" id="graph-roots"> 显示同词源词根的连线</label>
       </div>
       <div class="graph-layout">
         <div class="graph-wrap"><svg id="graph-svg" class="cv-svg" role="img" aria-label="单词关系图谱"></svg></div>
@@ -404,6 +405,16 @@
   var reqSeq = 0;              // 每次选中新词加一，用来丢掉过期的返回
   var linksLayer = null;       // 放连线的 <g>，在节点下面
   var linkedIds = {};          // 当前连线另一端的词号 -> true
+  var showRoots = false;       // 「显示同词源词根的连线」是否打勾；默认不打勾，这类连线太多，容易看不清
+
+  // 打勾或取消勾选时重画连线；详情里同词源词根的相连词也跟着显示或隐藏
+  document.getElementById("graph-roots").addEventListener("change", function (e) {
+    showRoots = e.target.checked;
+    if (state.selected == null) return;
+    drawLinks();
+    applyClasses();
+    renderDetail();
+  });
 
   function clearLinks() {
     linkedIds = {};
@@ -426,6 +437,7 @@
     var w = byId[state.selected];
     if (!linksLayer || !w || !rels) return;
     ["derive", "prefix", "root"].forEach(function (kind) {
+      if (kind === "root" && !showRoots) return;
       (rels.links[kind] || []).forEach(function (l) {
         var t = byId[l.id];
         if (!t) return;
@@ -496,11 +508,13 @@
       html += '<p class="vg-info">' + pair[1] + '：' +
         info[pair[0]].map(function (n) { return '<b>' + esc(n) + '</b>'; }).join('、') + '</p>';
     });
-    var anyLink = ["derive", "prefix", "root"].some(function (k) { return (rels.links[k] || []).length > 0; });
+    // 没打勾时不算同词源词根的连线，所以只有这一种关系的词显示「没有找到相关的词」
+    var anyLink = ["derive", "prefix", "root"].some(function (k) { return (rels.links[k] || []).length > 0 && (k !== "root" || showRoots); });
     if (!anyLink) {
       return html + '<p class="vg-state">没有找到相关的词</p>';
     }
     ["derive", "prefix", "root"].forEach(function (kind) {
+      if (kind === "root" && !showRoots) return;
       var list = rels.links[kind];
       if (!list.length) return;
       html += '<div class="vg-label">' + REL_LABEL[kind] + '</div><div class="vg-jumps">' +
