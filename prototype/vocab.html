@@ -167,7 +167,8 @@
     var head = '<div class="list-head"><h2 class="list-title">' + esc(state.book.title) +
       "<small>" + esc(state.book.short || "") + " · 共 " + state.total + " 词 · 点击单词看详情</small></h2>" +
       '<button class="btn btn-ghost" id="back-shelf">返回书架</button></div>';
-    view.innerHTML = head + listHtml(words, "这本书", "这本书还没有收录单词") + pager;
+    var back = state.backGraph ? '<a class="btn btn-ghost" href="' + state.backGraph + '">返回学习图谱</a>' : "";
+    view.innerHTML = back + head + listHtml(words, "这本书", "这本书还没有收录单词") + pager;
   }
 
   async function openBook(bookId, offset) {
@@ -260,7 +261,8 @@
         '<div style="display:flex;align-items:flex-start"><div>' +
           '<div class="sheet-head">' + esc(word.head) + "</div>" +
           '<div class="sheet-meta">' + esc(word.phonetic) + " · " + esc(word.pos) + " · " + label(word.status) + "</div>" +
-        "</div>" + '<button class="btn btn-ghost sheet-close" data-close>关闭</button></div>' +
+        "</div>" + (state.backGraph ? '<a class="btn btn-ghost" href="' + state.backGraph + '">返回学习图谱</a>' : "") +
+        '<button class="btn btn-ghost sheet-close" data-close>关闭</button></div>' +
         "<div>" + esc(word.meaning) + "</div>" +
         '<p class="sheet-example">' + esc(word.example || "") + "</p>" +
         '<div class="sheet-label">调整归类</div><div class="status-options">' + opts + "</div>" +
@@ -348,6 +350,11 @@
 
   /* ===== 启动 ===== */
   (async function init() {
+    var params = new URLSearchParams(location.search);
+    // 从学习图谱跳过来时（地址里带 from=study-graph），列表上方显示「返回学习图谱」
+    state.backGraph = params.get("from") === "study-graph"
+      ? "study-graph.html?sel=" + encodeURIComponent(params.get("sel") || "")
+      : "";
     var books = await API.fetchBooks();
     state.exams = books.data;
     state.live = books.source === "api";
@@ -359,6 +366,19 @@
       mergeWords(res.data);
     }
     renderAll();
+
+    // 地址里带 word 参数时（从学习图谱跳过来）：翻到这个词所在的一页，并打开它的详情浮层
+    var wordId = Number(params.get("word")) || 0;
+    if (!wordId) return;
+    var loc = await API.locateWord(wordId);
+    if (loc.code !== 0) { showToast(loc.message || "没有找到这个词"); return; }
+    var onShelf = state.exams.some(function (e) {
+      return e.books.some(function (b) { return b.id === loc.data.exam; });
+    });
+    if (!onShelf) { showToast("书架上没有这本书，没有找到这个词"); return; }
+    await openBook(loc.data.exam, Math.floor(loc.data.offset / state.limit) * state.limit);
+    var target = state.words.find(function (x) { return x.id === wordId; });
+    if (target) openSheet(target);
   })();
 })();
 </script>

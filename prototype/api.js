@@ -821,3 +821,22 @@ Object.assign(window.API, {
   fetchBookWords,
   addWordToStudy,
 });
+
+// 学习图谱：GET /api/study-graph → { nodes[], edges[] }。没有演示数据，后端不可用时返回 code 不为 0
+async function fetchStudyGraph() {
+  return mustBackend(async function () { return request("/api/study-graph"); });
+}
+// GET /api/vocab/locate/{word_id} → { exam, offset, word }；词不存在或不在任何考试里时返回 404
+async function locateWord(wordId) {
+  return mustBackend(function () { return request("/api/vocab/locate/" + Number(wordId)); }, "这个词不在词库里");
+}
+// GET /api/vocab/graph → { books, words }；词库里的全部单词，知识图谱用
+async function fetchVocabGraph() {
+  return mustBackend(function () { return request("/api/vocab/graph"); });
+}
+
+Object.assign(window.API, {
+  fetchStudyGraph,
+  locateWord,
+  fetchVocabGraph,
+});

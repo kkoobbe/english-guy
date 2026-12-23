@@ -1533,6 +1533,87 @@ def save_collection_item(collection_id, form) -> dict:
     return {"ok": True, "already": result["already"], "item": result["item"]}
 
 
+# --------------------------------------------------------------------------
+# 13. 学习图谱
+# --------------------------------------------------------------------------
+def study_graph() -> dict:
+    """个人学习图谱：背过的词、收藏的句子、带笔记的标注，以及「包含」「提到」两种连线。
+
+    每次调用都按当前的数据计算，所以修改或删除之后的结果总是最新的，也不会重复。
+    默认只带至少有一条连线的词；句子和笔记全部返回。
+    """
+    words = db.studied_words(1)
+    lem = Lemmatizer(db.word_forms())
+    by_head = {normalise_form(w["head"]): w for w in words}
+
+    def mentions(row, field) -> dict:
+        """row 的 field 文字里出现了哪些背过的词：返回 {词号: 关系}，同一个词只算一次。"""
+        found = {}
+        for tok in tokenize(row[field]):
+            w = by_head.get(lem.lemma(tok))
+            if w is not None:
+                found[w["word_id"]] = "contains" if field == "text" else "mentions"
+        return found
+
+    sentences = db.collected_sentences(1)
+    notes = db.noted_marks(1)
+    alive = db.existing_book_ids({r["book_id"] for r in sentences + notes if r["book_id"] is not None})
+
+    nodes, edges, seen, linked = [], [], set(), set()
+    for row in sentences:
+        mark_id = row["mark_id"]
+        node_id = "s:%s" % (mark_id if mark_id is not None else row["text"])
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        for word_id, rel in mentions(row, "text").items():
+            edges.append({"from": node_id, "to": "w:%d" % word_id, "type": rel})
+            linked.add(word_id)
+        nodes.append({"id": node_id, "type": "sentence", "title": row["text"], "detail": "",
+                      "book_exists": row["book_id"] in alive,
+                      "jump": {"book_id": row["book_id"], "page_no": row["page_no"], "mark_id": mark_id}})
+    for row in notes:
+        node_id = "n:%d" % row["id"]
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        for word_id, rel in mentions(row, "note").items():
+            edges.append({"from": node_id, "to": "w:%d" % word_id, "type": rel})
+            linked.add(word_id)
+        nodes.append({"id": node_id, "type": "note", "title": row["note"].strip(), "detail": row["text"],
+                      "book_exists": row["book_id"] in alive,
+                      "jump": {"book_id": row["book_id"], "page_no": row["page_no"], "mark_id": row["id"]}})
+    nodes += [{"id": "w:%d" % w["word_id"], "type": "word", "title": w["head"], "detail": w["meaning"],
+               "book_exists": None, "jump": {"word_id": w["word_id"]}}
+              for w in words if w["word_id"] in linked]
+    return {"nodes": nodes, "edges": edges}
+
+
+def vocab_locate(word_id) -> dict | None:
+    """一个词在词库里的位置（考试、它前面有几个词、词的详细信息和当前学习状态）；找不到时返回 None。"""
+    found = db.word_position(word_id, EXAMS)
+    if found is None:
+        return None
+    card = db.user_word(1, word_id) or {"state": "new", "stability": 0, "difficulty": 0, "reps": 0, "lapses": 0}
+    found["word"].update({k: card[k] for k in ("state", "stability", "difficulty", "reps", "lapses")})
+    found["word"]["status"] = card["state"]
+    return found
+
+
+def vocab_graph(user_id=1) -> dict:
+    """知识图谱用的全部单词：词书列表，以及每个词的编号、拼写、释义、所属词书和是否学过。
+    不属于任何词书的词归到「未分类」。"""
+    learned = db.studied_word_ids(user_id)
+    books = [{"id": exam, "name": name, "short": short} for exam, name, short in EXAM_BOOKS]
+    books.append({"id": "other", "name": "未分类", "short": "未分类"})
+    words = []
+    for w in db.vocab_graph_words():
+        tags = (w["exams"] or "").split()
+        own = [exam for exam, _, _ in EXAM_BOOKS if exam in tags]
+        words.append({"id": w["id"], "head": w["head"], "meaning": w["meaning"],
+                      "books": own or ["other"], "learned": w["id"] in learned})
+    return {"books": books, "words": words}
+
 def main():
     init_db()
     if len(sys.argv) > 1 and sys.argv[1] == "ingest":

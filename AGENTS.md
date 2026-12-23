@@ -22,10 +22,11 @@
 │   └── specs/                 已归档的功能规范
 ├── .agents/skills/            OpenSpec 的技能（提交到仓库）
 ├── prototype/                 Web 高保真原型（纯静态 HTML/CSS/JS，见 prototype/README.md）
+├── data/books/                 上传的 PDF 书（自动创建，不进仓库）
 ├── requirements.txt            Python 依赖
 ├── app/
-│   ├── english_buddy.py       应用：算法、推荐、出题、导入和命令行入口（不写 SQL，不含 HTTP）
-│   ├── api.py                 接口层（FastAPI）：九个 /api/ 路由，并提供 prototype/ 页面
+│   ├── english_buddy.py       应用：算法、推荐、出题、导入、PDF 解析和命令行入口（不写 SQL，不含 HTTP）
+│   ├── api.py                 接口层（FastAPI）：四十个 /api/ 路由，并提供 prototype/ 页面
 │   ├── db/                    数据库层：表结构、连接配置、全部查询和写入
 │   ├── tests/                 pytest 接口测试
 │   └── README.md              原型的运行说明
@@ -45,6 +46,7 @@
 | 数据库访问 | SQLAlchemy 2.x |
 | 数据库 | SQLite，之后迁到 Postgres |
 | 后端框架 | FastAPI |
+| PDF 读取 | pdfplumber（取文字和位置）+ pypdf（读目录） |
 | 前端 | Next.js，尚未开始；当前用 `prototype/` 下的纯静态页面 |
 
 ## 常用命令
@@ -67,10 +69,22 @@ cd app && python3 -m pytest
 
 - **新功能或较大的修改**：使用 OpenSpec。先运行 `/openspec-propose` 写出提案、方案和任务，经使用者确认后再实现，最后归档。文件都放在 `openspec/changes/` 下。
 - **小修改**（改错别字、修小问题、调整一行配置）：可以直接做，做完说明改了什么。
-- **每完成一个任务就提交一次 Git**，提交说明用中文，写清楚做了什么。
+- **Git 由使用者自己操作**：助手只拉取仓库和查看仓库内容，不执行提交、合并、推送，也不创建或合并 Pull Request。助手改完代码后，要执行的命令写给使用者，并说明这次改动应该归为哪几次提交。
 - **有不确定的地方先问**，不要自己替使用者做决定。
 
 完整的流程、提交规则、改完代码后的检查、文档维护规则，见《维护规范.md》。
+
+## 使用者自己提交和合并
+
+```bash
+cd /Users/zhoudashuai/English_guy
+git status                 # 看改了哪些文件
+git add <文件路径>          # 逐个加入要提交的文件，不要把压缩包、密钥文件夹等无关内容加进去
+git commit -m "用中文写清楚这次做了什么"
+git push                   # 推送当前分支，不直接推 main
+```
+
+推送后，在 GitHub 上点「Compare & pull request」创建 Pull Request，确认无误后再点「Merge pull request」合并。
 
 ## 沟通约定
 

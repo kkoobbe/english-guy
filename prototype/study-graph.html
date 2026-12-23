@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>学习图谱 · English Guy</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-page="stats">
+<aside class="app-nav">
+  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>English Guy</div>
+  <a class="nav-item" data-nav="deck" href="index.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>今日学习</a>
+  <a class="nav-item" data-nav="vocab" href="vocab.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>词库</a>
+  <a class="nav-item" data-nav="articles" href="articles.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6z"/></svg>推荐阅读</a>
+  <a class="nav-item" data-nav="stats" href="stats.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/></svg>学习复盘</a>
+  <a class="nav-item" data-nav="settings" href="settings.html"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>个性</a>
+  <div class="nav-foot">原型 · 数据为演示用</div>
+</aside>
+<main class="app-content">
+  <div class="page-inner">
+
+    <span class="eyebrow reveal">Graph</span>
+    <h1 class="page-title reveal" style="animation-delay:0ms">学习图谱</h1>
+    <p class="page-sub reveal" style="animation-delay:60ms">背过的词、收藏的句子和读书时写的笔记。点击一个节点，可以看它相连的内容，并跳回它所在的位置。拖动空白处平移，滚轮缩放，也可以拖动单个节点。</p>
+
+    <div class="sg-toolbar reveal" style="animation-delay:100ms">
+      <div class="sg-filters" id="sg-filters"></div>
+      <div class="sg-search">
+        <input class="input" id="sg-q" type="search" placeholder="搜索词、句子或笔记" aria-label="搜索图谱" autocomplete="off">
+        <div class="sg-results" id="sg-results" hidden></div>
+      </div>
+    </div>
+
+    <div id="sg-root"></div>
+
+  </div>
+</main>
+<script src="mock.js"></script>
+<script src="api.js"></script>
+<script src="nav-active.js"></script>
+<script src="canvas.js"></script>
+<script>
+(function () {
+  /* 学习图谱：节点和连线来自 /api/study-graph，每次打开都按最新的数据计算。
+     布局是简单的力导向：相连的节点互相吸引，所有节点互相排斥，整体向中心收拢。 */
+  var $ = function (id) { return document.getElementById(id); };
+  var TYPE_NAMES = { word: "词", sentence: "句子", note: "笔记" };
+  var REL_NAMES = { contains: "包含", mentions: "提到" };
+  var state = { nodes: [], edges: [], byId: {}, neighbors: {}, selected: null, on: { word: true, sentence: true, note: true }, canvas: null, view: null, center: null };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  }
+  function cut(s, n) { return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+  function count(type) {
+    return state.nodes.filter(function (n) { return n.type === type; }).length;
+  }
+  function visible(n) { return state.on[n.type]; }
+  function edgeVisible(e) {
+    var a = state.byId[e.from], b = state.byId[e.to];
+    return !!a && !!b && visible(a) && visible(b);
+  }
+  // 跳转时带上来源和选中的节点，词库页和读书页据此显示「返回学习图谱」
+  function jumpUrl(d) {
+    var j = d.jump || {};
+    return (d.type === "word"
+      ? "vocab.html?word=" + j.word_id
+      : "book.html?id=" + j.book_id + "&page=" + j.page_no + (j.mark_id ? "&mark=" + j.mark_id : "")) +
+      "&from=study-graph&sel=" + encodeURIComponent(d.id);
+  }
+
+  /* ===== 力导向布局 ===== */
+  function layout() {
+    var list = state.nodes, n = list.length;
+    var seed = 11;
+    function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    // 节点的大小：词是圆形，句子和笔记是圆角矩形；r 是外接圆的半径，用来避免重叠
+    list.forEach(function (d) {
+      if (d.type === "word") {
+        d.r = Math.max(19, d.title.length * 4.1 + 12);
+        d.label = d.title;
+      } else {
+        d.w = Math.min(250, Math.max(110, d.title.length * 6.9 + 26));
+        d.h = 36;
+        d.label = cut(d.title, Math.floor((d.w - 22) / 6.9));
+        d.r = Math.sqrt(d.w * d.w + d.h * d.h) / 2;
+      }
+      var a = rnd() * Math.PI * 2, rr = Math.sqrt(rnd()) * 45 * Math.sqrt(n);
+      d.x = Math.cos(a) * rr; d.y = Math.sin(a) * rr; d.vx = 0; d.vy = 0;
+    });
+    var ticks = n > 400 ? 250 : 400;
+    for (var t = 0; t < ticks; t++) {
+      var alpha = 1 - t / ticks;
+      for (var i = 0; i < n; i++) {
+        var a = list[i];
+        for (var j = i + 1; j < n; j++) {
+          var b = list[j];
+          var dx = b.x - a.x, dy = b.y - a.y;
+          var d2 = dx * dx + dy * dy;
+          if (d2 < 1) { dx = 0.5 - rnd(); dy = 0.5 - rnd(); d2 = dx * dx + dy * dy; }
+          var d = Math.sqrt(d2);
+          var min = a.r + b.r + 26;
+          var f = (d < min ? (min - d) * 0.6 : 0) + 900 / d2;
+          var fx = dx / d * f, fy = dy / d * f;
+          a.vx -= fx; a.vy -= fy; b.vx += fx; b.vy += fy;
+        }
+      }
+      state.edges.forEach(function (e) {
+        var a = state.byId[e.from], b = state.byId[e.to];
+        var dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+        var f = (d - 120) * 0.02;
+        var fx = dx / d * f, fy = dy / d * f;
+        a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+      });
+      list.forEach(function (a) {
+        a.vx = (a.vx - a.x * 0.01) * 0.6;
+        a.vy = (a.vy - a.y * 0.01) * 0.6;
+        a.x += a.vx * alpha; a.y += a.vy * alpha;
+      });
+    }
+  }
+
+  /* ===== 画图 ===== */
+  function drawEdge(el, e) {
+    var a = state.byId[e.from], b = state.byId[e.to];
+    var line = el.firstChild, text = el.lastChild;
+    line.setAttribute("x1", a.x.toFixed(1)); line.setAttribute("y1", a.y.toFixed(1));
+    line.setAttribute("x2", b.x.toFixed(1)); line.setAttribute("y2", b.y.toFixed(1));
+    text.setAttribute("x", ((a.x + b.x) / 2).toFixed(1)); text.setAttribute("y", ((a.y + b.y) / 2 - 4).toFixed(1));
+  }
+
+  function edgeHtml(e, i) {
+    var a = state.byId[e.from], b = state.byId[e.to];
+    var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    return '<g class="sg-edge ' + e.type + '" data-i="' + i + '" data-from="' + esc(e.from) + '" data-to="' + esc(e.to) + '">' +
+      '<line x1="' + a.x.toFixed(1) + '" y1="' + a.y.toFixed(1) + '" x2="' + b.x.toFixed(1) + '" y2="' + b.y.toFixed(1) + '">' +
+      "<title>" + REL_NAMES[e.type] + "</title></line>" +
+      '<text x="' + mx.toFixed(1) + '" y="' + (my - 4).toFixed(1) + '">' + REL_NAMES[e.type] + "</text></g>";
+  }
+
+  function nodeHtml(d) {
+    var attrs = 'data-id="' + esc(d.id) + '" transform="translate(' + d.x.toFixed(1) + "," + d.y.toFixed(1) + ')" tabindex="0" role="button" aria-label="' + esc(TYPE_NAMES[d.type] + "：" + d.title) + '"';
+    if (d.type === "word") {
+      return '<g class="sg-node word" ' + attrs + '><circle r="' + d.r.toFixed(1) + '"></circle><text dy=".35em">' + esc(d.label) + "</text></g>";
+    }
+    return '<g class="sg-node ' + d.type + '" ' + attrs + '><rect x="' + (-d.w / 2).toFixed(1) + '" y="-18" width="' + d.w.toFixed(1) + '" height="36" rx="6"></rect>' +
+      '<text dy=".35em">' + esc(d.label) + "</text></g>";
+  }
+
+  // 显示出来的节点所占的范围，画布用它来回到全图
+  function bounds() {
+    if (!state.nodes.some(visible)) return null;
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    state.nodes.forEach(function (d) {
+      if (!visible(d)) return;
+      minX = Math.min(minX, d.x - d.r - 10); maxX = Math.max(maxX, d.x + d.r + 10);
+      minY = Math.min(minY, d.y - d.r - 10); maxY = Math.max(maxY, d.y + d.r + 10);
+    });
+    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+  }
+
+  // 拖动一个节点：节点挪到新的位置，和它相连的连线跟着移动
+  function dragNode(el, x, y) {
+    var id = el.getAttribute("data-id"), d = state.byId[id];
+    d.x = x; d.y = y;
+    el.setAttribute("transform", "translate(" + x.toFixed(1) + "," + y.toFixed(1) + ")");
+    var q = '[data-from="' + id + '"], [data-to="' + id + '"]';
+    state.canvas.root.querySelectorAll(".sg-edge").forEach(function (e) {
+      if (e.matches(q)) drawEdge(e, state.edges[Number(e.getAttribute("data-i"))]);
+    });
+  }
+
+  function render() {
+    $("sg-root").innerHTML = !state.nodes.length
+      ? '<div class="card sg-empty"><h3>还没有内容</h3><p>背一些词、收藏句子或在读书时写笔记，图谱里就会出现连线。</p></div>'
+      : (state.edges.length ? "" : '<p class="sg-hint">还没有连线。背过的词出现在收藏的句子或笔记里时，这里会出现连线。</p>') +
+        '<div class="sg-legend"><span><i class="sw word"></i>词</span><span><i class="sw sentence"></i>句子</span>' +
+        '<span><i class="sw note"></i>笔记</span><span><i class="sw contains"></i>包含：句子里有这个词</span>' +
+        '<span><i class="sw mentions"></i>提到：笔记里写了这个词</span></div>' +
+        '<div class="sg-layout"><div class="sg-wrap" id="sg-wrap">' +
+        '<svg id="sg-svg" class="cv-svg" role="group" aria-label="学习图谱"></svg></div>' +
+        '<aside class="card sg-detail" id="sg-detail"></aside></div>';
+    var svg = $("sg-svg");
+    state.canvas = null;
+    if (!svg) { applySelection(); return; }
+    state.canvas = createGraphCanvas({
+      svg: svg, nodeSelector: ".sg-node", bounds: bounds,
+      nodePos: function (el) { var d = state.byId[el.getAttribute("data-id")]; return { x: d.x, y: d.y }; },
+      onDrag: dragNode,
+      onViewChange: function (v) { state.view = v; }
+    });
+    state.canvas.root.innerHTML = state.edges.map(function (e, i) { return edgeVisible(e) ? edgeHtml(e, i) : ""; }).join("") +
+      state.nodes.filter(visible).map(nodeHtml).join("");
+    if (state.selected && !(state.byId[state.selected] && visible(state.byId[state.selected]))) state.selected = null;
+    // 打开时回到全图；之后筛选只换内容，画面停留在原来的位置
+    state.canvas.setView(state.view);
+    // 需要把某个节点移到画面中央（刚从词库页或读书页返回）
+    if (state.center && state.byId[state.center]) state.canvas.focus(state.byId[state.center].x, state.byId[state.center].y);
+    state.center = null;
+    applySelection();
+  }
+
+  // 选中一个节点后：它和它相连的节点、连线保持醒目，其余淡化；详情面板同步更新
+  function applySelection(center) {
+    var svg = $("sg-svg");
+    if (!svg) return;
+    var sel = state.selected;
+    var near = sel ? (state.neighbors[sel] || []) : [];
+    svg.querySelectorAll(".sg-node").forEach(function (el) {
+      var on = !sel || el.getAttribute("data-id") === sel || near.indexOf(el.getAttribute("data-id")) !== -1;
+      el.classList.toggle("is-sel", el.getAttribute("data-id") === sel);
+      el.classList.toggle("sg-dim", !on);
+    });
+    svg.querySelectorAll(".sg-edge").forEach(function (el) {
+      el.classList.toggle("sg-dim", !!sel && el.getAttribute("data-from") !== sel && el.getAttribute("data-to") !== sel);
+    });
+    $("sg-detail").innerHTML = detailHtml(sel ? state.byId[sel] : null);
+    if (sel && center && state.canvas) state.canvas.focus(state.byId[sel].x, state.byId[sel].y);
+  }
+
+  function select(id, center) {
+    state.selected = id;
+    applySelection(center);
+  }
+
+  function chipHtml(d) {
+    return '<button class="opt-chip sg-chip" data-go="' + esc(d.id) + '" title="' + esc(d.title) + '">' +
+      TYPE_NAMES[d.type] + " · " + esc(cut(d.title, 18)) + "</button>";
+  }
+
+  function detailHtml(d) {
+    if (!d) return '<p class="sg-tip">点击图中的一个节点，查看和它相连的内容。</p>';
+    var near = (state.neighbors[d.id] || []).map(function (id) { return state.byId[id]; }).filter(Boolean);
+    var chips = near.map(chipHtml).join("");
+    var listLabel = d.type === "word" ? "出现在这些句子和笔记里" : "相连的词";
+    var body = d.type === "word"
+      ? '<div class="sg-meaning">' + esc(d.detail || "暂无释义") + "</div>"
+      : (d.type === "note" && d.detail ? '<div class="sg-label">标注的文字</div><div class="sg-text">' + esc(d.detail) + "</div>" : "");
+    var source = "";
+    var jump = "";
+    if (d.type !== "word") {
+      source = d.book_exists ? '<p class="sg-src">原书 · 第 ' + (d.jump.page_no || 0) + " 页</p>" : '<p class="sg-src sg-gone">原书已删除</p>';
+    }
+    jump = d.book_exists === false
+      ? '<button class="btn btn-primary" disabled>原书已删除</button>'
+      : '<a class="btn btn-primary" href="' + jumpUrl(d) + '">' + (d.type === "word" ? "到词库里看这个词" : "回到书里的位置") + "</a>";
+    return '<span class="tag">' + TYPE_NAMES[d.type] + "</span>" +
+      '<div class="sg-title">' + esc(d.title) + "</div>" + body + source +
+      '<div class="sg-label">' + listLabel + "</div>" +
+      (chips ? '<div class="status-options">' + chips + "</div>" : '<p class="sg-tip">' + (d.type === "word" ? "还没有出现在收藏的句子或笔记里。" : "没有相连的词。") + "</p>") +
+      '<div class="sg-actions">' + jump + "</div>";
+  }
+
+  /* ===== 筛选 ===== */
+  function renderFilters() {
+    $("sg-filters").innerHTML = ["word", "sentence", "note"].map(function (t) {
+      return '<label><input type="checkbox" data-type="' + t + '"' + (state.on[t] ? " checked" : "") + ">" +
+        TYPE_NAMES[t] + "（" + count(t) + "）</label>";
+    }).join("");
+  }
+
+  $("sg-filters").addEventListener("change", function (e) {
+    var box = e.target.closest("[data-type]");
+    if (!box) return;
+    state.on[box.dataset.type] = box.checked;
+    render();
+  });
+
+  /* ===== 搜索 ===== */
+  var q = $("sg-q"), results = $("sg-results");
+  function search() {
+    var text = q.value.trim().toLowerCase();
+    var hits = !text ? [] : state.nodes.filter(function (n) { return n.title.toLowerCase().indexOf(text) !== -1; }).slice(0, 10);
+    if (!text) { results.hidden = true; return; }
+    results.innerHTML = hits.length
+      ? hits.map(function (n) { return '<button type="button" data-go="' + esc(n.id) + '">' + TYPE_NAMES[n.type] + " · " + esc(cut(n.title, 40)) + "</button>"; }).join("")
+      : "<span>没有匹配的节点</span>";
+    results.hidden = false;
+  }
+  q.addEventListener("input", search);
+  q.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { results.hidden = true; }
+  });
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest(".sg-search")) results.hidden = true;
+  });
+
+  /* ===== 点击 ===== */
+  document.addEventListener("click", function (e) {
+    var chip = e.target.closest("[data-go]");
+    var node = e.target.closest(".sg-node");
+    if (chip) { select(chip.dataset.go, true); results.hidden = true; return; }
+    if (node) { select(node.getAttribute("data-id"), false); return; }
+    if (e.target.closest("#sg-svg")) select(null, false);   // 点图的空白处取消选中
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    var node = e.target.closest(".sg-node");
+    if (!node) return;
+    e.preventDefault();
+    select(node.getAttribute("data-id"), false);
+  });
+
+  /* ===== 启动 ===== */
+  (async function init() {
+    var res = await API.fetchStudyGraph();
+    if (res.code !== 0) {
+      $("sg-root").innerHTML = '<div class="card sg-empty"><p>后端未启动，暂时看不到图谱。请先启动后端，再刷新这一页。</p></div>';
+      return;
+    }
+    state.nodes = res.data.nodes || [];
+    state.edges = res.data.edges || [];
+    state.nodes.forEach(function (n) { state.byId[n.id] = n; });
+    state.edges.forEach(function (e) {
+      (state.neighbors[e.from] = state.neighbors[e.from] || []).push(e.to);
+      (state.neighbors[e.to] = state.neighbors[e.to] || []).push(e.from);
+    });
+    // 从词库页或读书页返回时，地址里带着原来选中的节点：选中它，并把它移到画面中央
+    var back = new URLSearchParams(location.search).get("sel");
+    if (back && state.byId[back]) { state.selected = back; state.center = back; }
+    if (!state.nodes.length) { renderFilters(); render(); return; }
+    layout();
+    renderFilters();
+    render();
+  })();
+})();
+</script>
+</body>
+</html>

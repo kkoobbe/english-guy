@@ -105,8 +105,12 @@
   // ---------- 页面框架 ----------
   function renderFrame() {
     var b = state.book;
+    // 从学习图谱跳过来时（地址里带 from=study-graph），左上角多一个「返回学习图谱」
+    var backGraph = params.get("from") === "study-graph"
+      ? '<a class="btn btn-ghost" href="study-graph.html?sel=' + encodeURIComponent(params.get("sel") || "") + '">返回学习图谱</a>'
+      : "";
     root.innerHTML =
-      '<div class="bk-top"><a class="btn btn-ghost" href="articles.html">返回我的书</a>' +
+      '<div class="bk-top">' + backGraph + '<a class="btn btn-ghost" href="articles.html">返回我的书</a>' +
         '<h1 class="page-title bk-title">' + esc(b.title) + "</h1>" +
         '<div class="bk-tools"><button class="btn btn-ghost" id="bk-toc-btn" aria-expanded="false">目录</button>' +
         '<button class="btn btn-ghost" id="bk-notes-btn" aria-expanded="false">笔记</button>' +
