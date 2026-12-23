@@ -445,5 +445,25 @@ def post_study_word(body: StudyWordIn):
         raise HTTPException(status_code=500, detail="bad request")
 
 
+@app.get("/api/study-graph")
+def get_study_graph():
+    """个人学习图谱：背过的词、收藏的句子、带笔记的标注和它们之间的连线。"""
+    return buddy.study_graph()
+
+
+@app.get("/api/vocab/locate/{word_id}")
+def get_vocab_locate(word_id: int):
+    """一个词在词库里的位置，供词库页面按词号定位。"""
+    found = buddy.vocab_locate(word_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return found
+
+
+@app.get("/api/vocab/graph")
+def get_vocab_graph():
+    """知识图谱用的全部单词：编号、拼写、释义、所属词书和是否学过。"""
+    return buddy.vocab_graph()
+
 # ---------- 原型静态页面：挂在根路径，放在接口之后，避免抢掉 /api/ 的请求 ----------
 app.mount("/", StaticFiles(directory=PROTOTYPE_DIR, html=True), name="prototype")

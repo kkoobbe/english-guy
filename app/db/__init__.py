@@ -120,3 +120,10 @@ __all__ += [
     "add_collection", "add_collection_item", "collection_by_id", "collection_items", "collections",
     "delete_collection", "delete_collection_item", "get_or_create_default_collection",
 ]
+
+from .queries import collected_sentences, noted_marks, studied_words, word_position
+
+__all__ += ["collected_sentences", "noted_marks", "studied_words", "word_position"]
+from .queries import studied_word_ids, vocab_graph_words
+
+__all__ += ["studied_word_ids", "vocab_graph_words"]

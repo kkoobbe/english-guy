@@ -89,6 +89,7 @@
       <button class="tab-btn active" data-tab="overview" role="tab">数据概览</button>
       <button class="tab-btn" data-tab="graph" role="tab">知识图谱</button>
       <button class="tab-btn" data-tab="weakness" role="tab">薄弱点分析</button>
+      <a class="tab-jump" href="study-graph.html">学习图谱</a>
     </div>
 
     <section data-panel-scope="stats" data-panel="overview">
@@ -96,10 +97,15 @@
     </section>
 
     <section data-panel-scope="stats" data-panel="graph" hidden>
-      <div class="graph-filters" id="graph-filters"></div>
+      <div class="sg-toolbar">
+        <div class="sg-search">
+          <input class="input" id="graph-q" type="search" placeholder="搜索单词或中文释义" aria-label="搜索单词" autocomplete="off">
+          <div class="sg-results" id="graph-results" hidden></div>
+        </div>
+      </div>
       <div class="graph-layout">
-        <div class="graph-wrap"><svg id="graph-svg" viewBox="0 0 1050 830" role="img" aria-label="单词关系图谱"></svg></div>
-        <aside class="card graph-detail" id="graph-detail"><p style="color:var(--text-sub)">点击图中的一个单词，查看它的释义、归类和相关的词。</p></aside>
+        <div class="graph-wrap"><svg id="graph-svg" class="cv-svg" role="img" aria-label="单词关系图谱"></svg></div>
+        <aside class="card graph-detail" id="graph-detail"><p style="color:var(--text-sub)">正在读取词库……</p></aside>
       </div>
     </section>
 
@@ -118,6 +124,7 @@
 <script src="api.js"></script>
 <script src="study.js"></script>
 <script src="nav-active.js"></script>
+<script src="canvas.js"></script>
 <script>
 (function () {
   var names = { cet4: "四级", cet6: "六级", kaoyan: "考研", ielts: "雅思", toefl: "托福" };
@@ -288,119 +295,184 @@
   init();
 })();
 
-/* ===== 知识图谱标签：内联 SVG 手工布局，筛选关系类型，点击节点高亮 ===== */
+/* ===== 知识图谱标签：词库里的全部单词（/api/vocab/graph），按词书分组摆在无限画布上，可以搜索并定位 ===== */
 (function () {
   var NS = "http://www.w3.org/2000/svg";
   var svg = document.getElementById("graph-svg");
   var detail = document.getElementById("graph-detail");
-  var state = { graph: null, selected: null, off: {} };
+  var q = document.getElementById("graph-q");
+  var results = document.getElementById("graph-results");
+  var COLS = 40, GAP = 30;      // 每本词书每行 40 个词，相邻两个词间隔 30
+  var BOOKS = [];               // 词书列表
+  var words = [];               // 全部单词，按拼写排序；每个词带有排布后的 x、y
+  var byId = {};
+  var state = { selected: null };
 
   function esc(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   }
-  function el(tag, attrs, text) {
-    var n = document.createElementNS(NS, tag);
-    Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
-    if (text !== undefined) n.textContent = text;
-    return n;
+  function cut(s, n) { return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+  function bookName(id) {
+    for (var i = 0; i < BOOKS.length; i++) if (BOOKS[i].id === id) return BOOKS[i].name;
+    return id;
   }
 
+  // 无限画布（和学习图谱共用 canvas.js）：拖空白处平移，滚轮缩放，拖动节点，回到全图。
+  // 缩放小于 60% 时只画点，不显示单词文字。
+  var cv = createGraphCanvas({
+    svg: svg,
+    nodeSelector: ".vg-node",
+    bounds: function () {
+      var b = null;
+      for (var i = 0; i < words.length; i += 49) {   // 每隔 49 个取一个点估算范围就够了
+        var w = words[i];
+        if (!b) b = { minX: w.x, minY: w.y, maxX: w.x, maxY: w.y };
+        b.minX = Math.min(b.minX, w.x); b.minY = Math.min(b.minY, w.y);
+        b.maxX = Math.max(b.maxX, w.x); b.maxY = Math.max(b.maxY, w.y);
+      }
+      if (!b) return null;
+      b.minX -= 60; b.minY -= 150; b.maxX += 60; b.maxY += 60;   // 留出组名和文字的位置
+      return b;
+    },
+    nodePos: function (el) { var w = byId[el.dataset.id]; return { x: w.x, y: w.y }; },
+    onDrag: function (el, x, y) { moveNode(el, x, y); },
+    onViewChange: function (v) { svg.classList.toggle("is-low-zoom", v.k < 0.6); }
+  });
+
+  // 按词书分组摆放：每本词书是一个组，从左到右排开，一行放三组，放不下另起一行；
+  // 一个词放在它所属的第一本词书的组里，组内按拼写排成方格
+  var groupPos = {};   // 词书编号 -> { x, y, count }
+  function layout() {
+    var groups = {};
+    BOOKS.forEach(function (b) { groups[b.id] = []; });
+    words.forEach(function (w) { groups[w.books[0] || "other"].push(w); });
+    var COLW = COLS * GAP + 120, x = 0, y = 0, rows = 0;
+    BOOKS.forEach(function (b, i) {
+      var list = groups[b.id];
+      if (i % 3 === 0) { x = 0; y += rows * GAP + 110; rows = 0; }
+      groupPos[b.id] = { x: x, y: y, count: list.length };
+      list.forEach(function (w, k) {
+        w.x = x + (k % COLS) * GAP;
+        w.y = y + Math.floor(k / COLS) * GAP;
+      });
+      x += COLW;
+      rows = Math.max(rows, Math.ceil(list.length / COLS));
+    });
+  }
+
+  // 一万个节点用拼字符串的方式一次生成，比一个一个创建快得多
   function render() {
-    var g = state.graph;
-    var pos = {};
-    g.nodes.forEach(function (n) { pos[n.id] = n; });
-    var typeLabel = {};
-    g.types.forEach(function (t) { typeLabel[t.id] = t.label; });
-
-    var gEdges = el("g"), gLabels = el("g"), gNodes = el("g");
-    g.edges.forEach(function (e, i) {
-      var a = pos[e.a], b = pos[e.b];
-      if (!a || !b) return;
-      var line = el("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, class: "g-edge", "data-type": e.type, "data-i": i });
-      gEdges.appendChild(line);
-      var label = el("text", {
-        x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 4, class: "g-edge-label", "data-type": e.type, "data-i": i,
-        "text-anchor": "middle",
-      }, typeLabel[e.type]);
-      gLabels.appendChild(label);
+    var html = [];
+    BOOKS.forEach(function (b) {
+      var g = groupPos[b.id];
+      if (!g || !g.count) return;
+      html.push('<text class="vg-book-title" x="' + g.x + '" y="' + (g.y - 112) + '">' + esc(b.name) + '</text>');
+      html.push('<text class="vg-book-count" x="' + g.x + '" y="' + (g.y - 50) + '">共 ' + g.count + ' 个词</text>');
     });
-    g.nodes.forEach(function (n) {
-      var node = el("g", { class: "g-node" + (n.kind === "topic" ? " is-topic" : ""), "data-id": n.id });
-      node.appendChild(el("circle", { cx: n.x, cy: n.y, r: n.kind === "topic" ? 6 : 5 }));
-      node.appendChild(el("text", { x: n.x, y: n.y + 20 }, n.id));
-      gNodes.appendChild(node);
+    words.forEach(function (w) {
+      html.push('<g class="vg-node' + (w.learned ? ' is-learned' : '') + '" data-id="' + w.id + '">' +
+        '<circle cx="' + w.x + '" cy="' + w.y + '" r="4.5"></circle>' +
+        '<text x="' + w.x + '" y="' + (w.y + 17) + '">' + esc(w.head) + '</text></g>');
     });
-    svg.innerHTML = "";
-    svg.appendChild(gEdges);
-    svg.appendChild(gLabels);
-    svg.appendChild(gNodes);
-    apply();
+    cv.root.innerHTML = html.join("");
   }
 
-  function renderFilters() {
-    var box = document.getElementById("graph-filters");
-    box.innerHTML = state.graph.types.map(function (t) {
-      return '<label><input type="checkbox" value="' + t.id + '" checked> ' + esc(t.label) + "</label>";
-    }).join("");
+  // 拖动一个节点后：节点停在新的位置
+  function moveNode(el, x, y) {
+    var w = byId[el.dataset.id];
+    if (!w) return;
+    w.x = x; w.y = y;
+    el.firstChild.setAttribute("cx", x); el.firstChild.setAttribute("cy", y);
+    el.lastChild.setAttribute("x", x); el.lastChild.setAttribute("y", y + 17);
   }
 
-  // 筛选 + 高亮：未勾选的连线隐藏；选中节点时，相邻的连线和节点高亮，其余淡化
-  function apply() {
-    var sel = state.selected;
-    var neighbors = {};
-    var touch = function (e, id) { return e.a === id || e.b === id; };
-    svg.querySelectorAll(".g-edge, .g-edge-label").forEach(function (x) {
-      var e = state.graph.edges[Number(x.dataset.i)];
-      var hidden = !!state.off[e.type];
-      x.classList.toggle("is-hidden", hidden);
-      x.classList.toggle("is-dim", !hidden && !!sel && !touch(e, sel));
-      x.classList.toggle("is-focus", !hidden && !!sel && touch(e, sel));
+  function select(id) {
+    state.selected = id;
+    svg.classList.toggle("has-sel", id != null);
+    Array.prototype.forEach.call(cv.root.querySelectorAll(".vg-node"), function (n) {
+      n.classList.toggle("is-focus", n.getAttribute("data-id") === id);
     });
-    svg.querySelectorAll(".g-node").forEach(function (x) {
-      var id = x.dataset.id;
-      var linked = state.graph.edges.some(function (e) { return !state.off[e.type] && touch(e, id); });
-      x.classList.toggle("is-dim", !linked || (!!sel && id !== sel && !state.graph.edges.some(function (e) { return touch(e, id) && touch(e, sel); })));
-      x.classList.toggle("is-focus", !!sel && (id === sel || state.graph.edges.some(function (e) { return touch(e, id) && touch(e, sel); })));
-    });
+    renderDetail();
   }
 
   function renderDetail() {
-    var g = state.graph;
-    var id = state.selected;
-    var node = g.nodes.find(function (n) { return n.id === id; });
-    var typeLabel = {};
-    g.types.forEach(function (t) { typeLabel[t.id] = t.label; });
-    var links = g.edges.filter(function (e) { return e.a === id || e.b === id; });
-    var head = node.kind === "topic"
-      ? '<div class="gd-word">话题 · ' + esc(id) + "</div><div class=\"gd-meaning\">共 " + links.length + " 个相关的词</div>"
-      : '<div class="gd-word">' + esc(id) + "</div>" +
-        '<div class="gd-meaning">' + (node.word ? esc(node.word.meaning) + " · " + esc(node.word.statusLabel) : "暂无释义") + "</div>";
-    var list = links.map(function (e) {
-      var other = e.a === id ? e.b : e.a;
-      return '<li><span class="tag">' + esc(typeLabel[e.type]) + '</span><button data-jump="' + esc(other) + '">' + esc(other) + "</button></li>";
-    }).join("");
-    detail.innerHTML = head + (list ? '<ul class="gd-list">' + list + "</ul>" : '<p style="color:var(--text-sub);margin-top:8px">没有相连的词</p>');
+    var w = byId[state.selected];
+    if (!w) {
+      detail.innerHTML = '<p style="color:var(--text-sub)">词库共 ' + words.length + ' 个词，按词书分组摆放。点击一个词查看释义，或在上面的搜索框里找词。' +
+        '<br><br><span class="vg-legend"><i class="is-learned"></i>学过的词　<i></i>还没学的词</span></p>';
+      return;
+    }
+    var tags = (w.books || []).map(function (b) { return '<span class="tag">' + esc(bookName(b)) + '</span>'; }).join("");
+    detail.innerHTML = '<div class="gd-word">' + esc(w.head) + '</div>' +
+      '<div class="gd-meaning">' + esc(w.meaning || '暂无释义') + '</div>' +
+      (tags ? '<div class="vg-label">所属词书</div><div>' + tags + '</div>' : '') +
+      '<p class="vg-state">' + (w.learned ? '已经学过这个词' : '还没学过这个词') + '</p>' +
+      '<a class="btn btn-primary" href="vocab.html?word=' + w.id + '">到词库里看这个词</a>';
   }
 
-  document.getElementById("graph-filters").addEventListener("change", function (e) {
-    if (e.target.type !== "checkbox") return;
-    state.off[e.target.value] = !e.target.checked;
-    apply();
+  /* ===== 搜索：拼写或中文释义包含输入的内容；拼写以输入内容开头的排在前面 ===== */
+  function search() {
+    var text = q.value.trim().toLowerCase();
+    if (!text) { results.hidden = true; return; }
+    var starts = [], contains = [];
+    for (var i = 0; i < words.length; i++) {
+      var w = words[i], head = w.head.toLowerCase();
+      if (head.indexOf(text) !== 0 && (w.meaning || "").toLowerCase().indexOf(text) === -1) continue;
+      (head.indexOf(text) === 0 ? starts : contains).push(w);
+      if (starts.length >= 10 && contains.length >= 10) break;
+    }
+    var hits = starts.concat(contains).slice(0, 10);
+    results.innerHTML = hits.length
+      ? hits.map(function (w) {
+          return '<button type="button" data-go="' + w.id + '"><b>' + esc(w.head) + '</b> · ' + esc(cut(w.meaning || '暂无释义', 30)) +
+            ' · ' + esc((w.books || []).map(bookName).join('、')) + '</button>';
+        }).join("")
+      : '<span>没有找到匹配的词</span>';
+    results.hidden = false;
+  }
+
+  function goTo(id) {
+    var w = byId[id];
+    if (!w) return;
+    cv.focus(w.x, w.y);
+    select(id);
+    results.hidden = true;
+  }
+
+  q.addEventListener("input", search);
+  q.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      var first = results.querySelector("[data-go]");
+      if (first) { e.preventDefault(); goTo(first.dataset.go); }
+    } else if (e.key === "Escape") {
+      results.hidden = true;
+    }
+  });
+  results.addEventListener("click", function (e) {
+    var b = e.target.closest("[data-go]");
+    if (b) goTo(b.dataset.go);
+  });
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest(".sg-search")) results.hidden = true;
   });
   svg.addEventListener("click", function (e) {
-    var node = e.target.closest(".g-node");
-    if (node) { state.selected = node.dataset.id; apply(); renderDetail(); }
-  });
-  detail.addEventListener("click", function (e) {
-    var jump = e.target.closest("[data-jump]");
-    if (jump) { state.selected = jump.dataset.jump; apply(); renderDetail(); }
+    var node = e.target.closest(".vg-node");
+    select(node ? node.dataset.id : null);
   });
 
-  API.fetchGraph().then(function (res) {
-    if (res.code !== 0) return;
-    state.graph = res.data;
-    renderFilters();
+  API.fetchVocabGraph().then(function (res) {
+    if (res.code !== 0) {
+      detail.innerHTML = '<p style="color:var(--text-sub)">后端未启动，暂时看不到图谱。请先启动后端，再刷新这一页。</p>';
+      return;
+    }
+    BOOKS = res.data.books || [];
+    words = res.data.words || [];
+    words.forEach(function (w) { byId[w.id] = w; });
+    layout();
     render();
+    cv.fit();
+    svg.classList.toggle("is-low-zoom", cv.getView().k < 0.6);
+    renderDetail();
   });
 })();
 

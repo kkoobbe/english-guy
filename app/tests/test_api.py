@@ -923,3 +923,153 @@ def test_clean_lines_merges_drop_cap_with_small_caps():
                 "Connecticut made a discovery. Follow-up research revealed the truth.\n\n"
                 "It stunned the American public.")
     assert english_buddy.clean_lines(lines) == expected
+
+
+# ---------- 学习图谱 ----------
+def _word_id(head):
+    with db.Session() as s:
+        return s.scalar(select(db.Word.id).where(db.Word.head == head))
+
+
+def _learn(head):
+    """把一个词标成学过的。"""
+    wid = _word_id(head)
+    db.save_review(1, wid, {"state": "review", "stability": 2, "difficulty": 3, "reps": 1, "lapses": 0},
+                   "2026-12-20", "2026-12-16T00:00:00")
+    return wid
+
+
+def _graph_book(book_dir, line):
+    """一本一页的书，正文只有一行。返回 (书号, 这一页的文字)。"""
+    data = _make_pdf([[(line, 20), ("More words to make this page long enough", 40)]])
+    bid = _wait_parsed(_upload(data, "Graph%20Book.pdf")["id"])["id"]
+    return bid, client.get(f"/api/mybooks/{bid}/pages?from=1&to=1").json()["pages"][0]["text"]
+
+
+def _graph():
+    body = client.get("/api/study-graph").json()
+    return body["nodes"], body["edges"]
+
+
+def _links(edges, node_id):
+    """某个节点连到哪些词：返回 (词节点编号, 关系) 的集合。"""
+    return {(e["to"], e["type"]) for e in edges if e["from"] == node_id}
+
+
+def test_study_graph_empty_without_sentences_and_notes(monkeypatch):
+    """没有收藏的句子和笔记时图谱是空的：背过但没有连线的词不单独显示。"""
+    monkeypatch.setattr(db, "collected_sentences", lambda user_id: [])
+    monkeypatch.setattr(db, "noted_marks", lambda user_id: [])
+    assert client.get("/api/study-graph").json() == {"nodes": [], "edges": []}
+
+
+def test_study_graph_links_sentences_and_notes(book_dir, monkeypatch):
+    from sqlalchemy import delete
+
+    _no_model(monkeypatch)
+    predict, sensor = _learn("predict"), _learn("sensor")
+    unlearned = _word_id("reduce")
+    with db.Session() as s, s.begin():                       # 这个词没有背过
+        s.execute(delete(db.UserWord).where(db.UserWord.word_id == unlearned))
+    bid, page = _graph_book(book_dir, "Sensors PREDICT failure; reduce costs")
+    res = _collect(_default()["id"], bid, page, "Sensors PREDICT failure; reduce costs")
+    assert res.status_code == 200, res.text
+    item = res.json()["item"]
+    mark = client.post(f"/api/mybooks/{bid}/marks", json={
+        "kind": "highlight", "page_no": 1, "start": 0, "end": 7, "color": "yellow",
+        "note": "predicts sensory data", "text": "Sensors"}).json()
+    assert client.post(f"/api/mybooks/{bid}/marks", json={
+        "kind": "highlight", "page_no": 1, "start": 8, "end": 15, "color": "blue",
+        "note": "   ", "text": "PREDICT"}).status_code == 200      # 没有写笔记的标注不是节点
+    nodes, edges = _graph()
+    by_id = {n["id"]: n for n in nodes}
+
+    sentence_id, note_id = f"s:{item['mark_id']}", f"n:{mark['id']}"
+    # 按原形匹配（Sensors、predicts），不区分大小写（PREDICT）
+    assert _links(edges, sentence_id) == {("w:%d" % predict, "contains"), ("w:%d" % sensor, "contains")}
+    # 只匹配完整的单词：sensory 不算作 sensor
+    assert _links(edges, note_id) == {("w:%d" % predict, "mentions")}
+    # 没有背过的词不产生节点和连线
+    assert "w:%d" % unlearned not in by_id
+    assert all(e["to"] != "w:%d" % unlearned for e in edges)
+    assert by_id["w:%d" % predict]["jump"] == {"word_id": predict}
+    assert by_id["w:%d" % predict]["detail"]                          # 词节点带释义
+    assert by_id[sentence_id]["title"] == "Sensors PREDICT failure; reduce costs"
+    assert by_id[sentence_id]["book_exists"] is True
+    assert by_id[sentence_id]["jump"] == {"book_id": bid, "page_no": 1, "mark_id": item["mark_id"]}
+    assert by_id[note_id]["title"] == "predicts sensory data"
+    assert by_id[note_id]["detail"] == "Sensors"                       # 笔记所在的标注文字
+
+
+def test_study_graph_follows_changes(book_dir, monkeypatch):
+    _no_model(monkeypatch)
+    predict, signal = _learn("predict"), _learn("signal")
+    bid, page = _graph_book(book_dir, "predict the signal today.")
+    text = "predict the signal today."
+    res = _collect(_default()["id"], bid, page, text)
+    assert res.status_code == 200, res.text
+    first = res.json()["item"]
+    res = _collect(_new("图谱二"), bid, page, text)                      # 同一句话收藏到两个收藏夹
+    assert res.status_code == 200, res.text
+    second = res.json()["item"]
+    sentence_id = f"s:{first['mark_id']}"
+    mark = client.post(f"/api/mybooks/{bid}/marks", json={
+        "kind": "highlight", "page_no": 1, "start": 0, "end": 7, "color": "green",
+        "note": "predict", "text": "predict"}).json()
+    note_id = f"n:{mark['id']}"
+    nodes, edges = _graph()
+    assert [n["id"] for n in nodes].count(sentence_id) == 1            # 只有一个句子节点
+    assert _links(edges, sentence_id) == {("w:%d" % predict, "contains"), ("w:%d" % signal, "contains")}
+    assert _links(edges, note_id) == {("w:%d" % predict, "mentions")}
+
+    client.patch(f"/api/mybooks/{bid}/marks/{mark['id']}", json={"note": "signals matter"})   # 修改笔记
+    assert _links(_graph()[1], note_id) == {("w:%d" % signal, "mentions")}
+    client.patch(f"/api/mybooks/{bid}/marks/{mark['id']}", json={"note": ""})                  # 清空笔记
+    assert f"n:{mark['id']}" not in {n["id"] for n in _graph()[0]}
+
+    assert client.delete(f"/api/collections/items/{first['id']}").status_code == 200          # 删除句子
+    assert sentence_id in {n["id"] for n in _graph()[0]}                 # 另一个收藏夹里还有这一句
+    assert client.delete(f"/api/collections/items/{second['id']}").status_code == 200
+    nodes, edges = _graph()
+    assert sentence_id not in {n["id"] for n in nodes}
+    assert all(e["from"] != sentence_id for e in edges)
+
+
+def test_study_graph_keeps_nodes_after_book_deleted(book_dir, monkeypatch):
+    _no_model(monkeypatch)
+    predict = _learn("predict")
+    bid, page = _graph_book(book_dir, "predict the signal today.")
+    res = _collect(_default()["id"], bid, page, "predict the signal today.")
+    assert res.status_code == 200, res.text
+    item = res.json()["item"]
+    client.patch(f"/api/mybooks/{bid}/marks/{item['mark_id']}", json={"note": "predict"})    # 在虚线标注上写笔记
+    client.delete(f"/api/mybooks/{bid}")
+    nodes, edges = _graph()
+    by_id = {n["id"]: n for n in nodes}
+    for node_id in (f"s:{item['mark_id']}", f"n:{item['mark_id']}"):
+        assert by_id[node_id]["book_exists"] is False
+    assert _links(edges, f"n:{item['mark_id']}") == {("w:%d" % predict, "mentions")}
+
+
+def test_vocab_locate():
+    wid = _word_id("sensor")
+    res = client.get(f"/api/vocab/locate/{wid}")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["exam"] == "cet6"                                     # 按 cet4、cet6、kaoyan……的顺序取第一个
+    assert body["word"]["head"] == "sensor" and "state" in body["word"]
+    # 位置和词库分页的排序一致：从 offset 开始的第一页第一个词就是它
+    page = client.get(f"/api/books/{body['exam']}/words?offset={body['offset']}&limit=1").json()
+    assert page["words"][0]["id"] == wid
+    assert client.get("/api/vocab/locate/999999").status_code == 404
+
+
+# ---------- 知识图谱：全部单词 ----------
+def test_vocab_graph_marks_learned_words():
+    wid = _learn("sensor")
+    body = client.get("/api/vocab/graph").json()
+    words = {w["id"]: w for w in body["words"]}
+    assert [b["id"] for b in body["books"]] == ["cet4", "cet6", "kaoyan", "ielts", "toefl", "other"]
+    assert words[wid]["head"] == "sensor" and words[wid]["learned"] is True
+    assert "cet6" in words[wid]["books"] and "meaning" in words[wid]
+    assert any(not w["learned"] for w in words.values())

@@ -153,6 +153,9 @@ python english_buddy.py ingest ../data/exam-vocabulary.csv ecdict-exam
 | POST | `/api/collections/{id}/items` | `{text, book_id, page_no, start, end, meaning?}` 收藏一条：`kind` 由后端按文字形状判定（单词、词组 2 到 6 个英文单词、其余句子），原句和释义由后端生成（单词优先用词库；翻译卡片传入 `meaning` 时不再调用模型）；返回 `already`（之前已收藏）。书或收藏夹不存在 404，文字不合法 400，模型不可用 503 且不保存 |
 | DELETE | `/api/collections/items/{item_id}` | 删除一条收藏内容和它在书里的虚线标注；不存在返回 404 |
 | POST | `/api/word/study` | `{word, book_id, phonetic?, pos?, meaning?, sentence?}` 把读书时选中的词加入背词；词库里没有时写入词库（来源 `reader`），没有带释义时先请模型补全 |
+| GET | `/api/study-graph` | 个人学习图谱：返回 `nodes` 和 `edges`。节点有词（背过的词，且只带至少有一条连线的）、句子（收藏的句子）、笔记（带笔记的标注）三种；连线从句子或笔记指向词，`type` 为 `contains`（句子包含这个词）或 `mentions`（笔记提到这个词）。每次请求都按当前数据计算，不调用模型 |
+| GET | `/api/vocab/locate/{word_id}` | 一个词在词库里的位置：`exam`（所属考试）、`offset`（排序在它前面的词数，和 `/api/books/{exam}/words` 的分页一致）和 `word`（释义和学习状态）；词不存在或不在任何考试里返回 404 |
+| GET | `/api/vocab/graph` | 知识图谱用的全部单词：`books`（词书列表）和 `words`。每个词有 `id`、`head`、`meaning`、`books`（所属词书的编号列表，不属于任何词书时为 `["other"]`）和 `learned`（学过或正在学）。词与词之间没有连线 |
 
 读书功能的文件保存在仓库的 `data/books/` 下，数据库只存文件名。上传时立即检查：不是 PDF、超过 50 MB、设有打开密码、没有文字层（扫描版）的文件都会被拒绝；解析在后台线程里进行，一本 246 页的书大约需要十几秒。
 

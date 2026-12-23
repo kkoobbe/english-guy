@@ -1212,3 +1212,107 @@ a.bk-row-title:hover { color: var(--accent); }
   .cl-tools { width: 100%; justify-content: flex-end; }
 }
 .bk-pick-new .btn { flex: none; white-space: nowrap; }
+
+/* ===== 学习图谱（study-graph.html）：配色取自共享 tokens；词 = 墨色描边，句子 = 浅色底，笔记 = 强调色描边 ===== */
+/* 标签栏里的跳转按钮（如「学习复盘」页的「学习图谱」）：外观接近标签，但不是标签页，不带 data-tab */
+.tab-jump {
+  display: flex;
+  align-items: center;
+  padding: 12px 22px;
+  border-left: 1px solid var(--border);
+  font-family: var(--font-body);
+  font-size: 13px;
+  letter-spacing: .1em;
+  color: var(--text-sub);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 180ms ease, background 180ms ease;
+}
+.tab-jump:hover { color: var(--text); background: var(--hit); }
+.sg-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.sg-filters { display: flex; flex-wrap: wrap; gap: 10px 20px; font-size: 14px; color: var(--text); }
+.sg-filters label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sg-filters input { accent-color: var(--accent); margin: 0; }
+.sg-search { position: relative; flex: 0 1 300px; min-width: 220px; }
+.sg-search .input { padding: 8px 12px; font-size: 14px; }
+.sg-results { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; max-height: 320px; overflow-y: auto; background: var(--surface); border: 1px solid var(--text); box-shadow: var(--shadow-lg); }
+.sg-results button { display: block; width: 100%; padding: 8px 12px; border: none; background: transparent; text-align: left; font-family: var(--font-body); font-size: 13px; color: var(--text); cursor: pointer; }
+.sg-results button:hover { background: var(--hit); }
+.sg-results span { display: block; padding: 8px 12px; font-size: 13px; color: var(--text-sub); }
+.sg-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; margin-bottom: 12px; font-family: var(--font-mono); font-size: 12px; color: var(--text-sub); }
+.sg-legend .sw { display: inline-block; width: 18px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+.sg-legend .sw.word { background: var(--surface); border: 1.5px solid var(--text); border-radius: 50%; }
+.sg-legend .sw.sentence { background: var(--hit); border: 1px solid var(--text); border-radius: 3px; }
+.sg-legend .sw.note { background: var(--surface-2); border: 1px dashed var(--accent); border-radius: 3px; }
+.sg-legend .sw.contains, .sg-legend .sw.mentions { height: 0; border-top: 1.5px solid var(--text); }
+.sg-legend .sw.mentions { border-top-style: dashed; border-top-color: var(--accent); }
+.sg-hint { margin-bottom: 12px; font-size: 14px; color: var(--text-sub); }
+.sg-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+.sg-wrap { position: relative; border: 1px solid var(--border); background: var(--surface); overflow: hidden; height: clamp(440px, calc(100vh - 320px), 900px); }
+#sg-svg { display: block; width: 100%; height: 100%; }
+.sg-edge line { stroke: var(--text-sub); stroke-width: 1.2; }
+.sg-edge.mentions line { stroke: var(--accent); stroke-dasharray: 5 4; }
+.sg-edge text { font-family: var(--font-mono); font-size: 10px; fill: var(--text-sub); text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
+.sg-edge.mentions text { fill: var(--accent); }
+.sg-node { cursor: pointer; }
+.sg-node circle { fill: var(--surface); stroke: var(--text); stroke-width: 1.5; }
+.sg-node rect { fill: var(--hit); stroke: var(--text); stroke-width: 1; }
+.sg-node.note rect { fill: var(--surface-2); stroke: var(--accent); stroke-dasharray: 4 3; }
+.sg-node text { font-family: var(--font-body); font-size: 12px; fill: var(--text); text-anchor: middle; pointer-events: none; }
+.sg-node.word text { font-family: var(--font-display); font-size: 13px; font-weight: 700; }
+.sg-node:hover circle, .sg-node:focus circle, .sg-node:hover rect, .sg-node:focus rect { stroke-width: 2.5; }
+.sg-node:focus { outline: none; }
+.sg-node.is-sel circle, .sg-node.is-sel rect { fill: var(--text); stroke-width: 2.5; }
+.sg-node.is-sel text { fill: var(--bg); }
+.sg-node.sg-dim { opacity: .18; }
+.sg-edge.sg-dim { opacity: .15; }
+.sg-empty { padding: 28px; }
+.sg-empty h3 { margin-bottom: 10px; }
+.sg-empty p { font-size: 14px; line-height: 1.8; color: var(--text-sub); }
+.sg-detail { position: sticky; top: 16px; padding: 18px; font-size: 14px; line-height: 1.7; }
+.sg-detail .tag { margin-bottom: 10px; }
+.sg-title { font-family: var(--font-reading); font-size: 17px; line-height: 1.7; color: var(--text); overflow-wrap: anywhere; }
+.sg-meaning { margin-top: 6px; color: var(--text-sub); overflow-wrap: anywhere; }
+.sg-label { margin: 14px 0 8px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .14em; color: var(--text-sub); }
+.sg-text { font-family: var(--font-reading); font-style: italic; font-size: 14px; color: var(--text-sub); overflow-wrap: anywhere; }
+.sg-src { margin-top: 8px; font-size: 13px; color: var(--text-sub); }
+.sg-src.sg-gone { color: var(--accent); }
+.sg-tip { font-size: 14px; color: var(--text-sub); }
+.sg-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.sg-actions { margin-top: 16px; }
+@media (max-width: 768px) {
+  .sg-layout { grid-template-columns: 1fr; gap: 16px; }
+  .sg-detail { position: static; }
+  .sg-search { flex: 1 1 100%; }
+}
+
+/* ===== 无限画布（canvas.js，学习图谱和知识图谱共用）===== */
+.cv-svg { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.cv-svg.is-dragging { cursor: grabbing; }
+.cv-tools { position: absolute; z-index: 5; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 2px; padding: 4px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg); }
+.cv-tools button { appearance: none; border: none; background: transparent; padding: 4px 10px; font-family: var(--font-body); font-size: 13px; color: var(--text); cursor: pointer; }
+.cv-tools button:hover { background: var(--hit); }
+.cv-zoom { min-width: 46px; text-align: center; font-family: var(--font-mono); font-size: 12px; color: var(--text-sub); }
+
+/* 学习复盘页的知识图谱改用无限画布 */
+.graph-wrap { position: relative; height: clamp(440px, calc(100vh - 320px), 900px); padding: 0; }
+#graph-svg { height: 100%; }
+
+/* 知识图谱：词库里的全部单词（stats.html）。学过的词 = 强调色实心，没学的词 = 墨色实心 */
+.vg-node { cursor: pointer; }
+.vg-node circle { fill: var(--text); stroke: var(--surface); stroke-width: 1px; }
+.vg-node text { font-family: var(--font-body); font-size: 11px; fill: var(--text-sub); text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.vg-node.is-learned circle { fill: var(--accent); stroke: var(--surface); }
+.vg-node.is-learned text { fill: var(--accent); }
+.cv-svg.is-low-zoom .vg-node text { display: none; }
+.cv-svg.has-sel .vg-node { opacity: .12; }
+.cv-svg.has-sel .vg-node.is-focus { opacity: 1; }
+.vg-node.is-focus circle { stroke: var(--text); stroke-width: 2px; }
+.vg-node.is-learned.is-focus circle { stroke: var(--accent); }
+.vg-book-title { font-family: var(--font-display); font-size: 60px; font-weight: 700; fill: var(--text); }
+.vg-book-count { font-family: var(--font-mono); font-size: 28px; fill: var(--text-sub); }
+.sg-results button b { font-weight: 600; }
+.graph-detail .vg-label { margin: 14px 0 8px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .14em; color: var(--text-sub); }
+.graph-detail .vg-state { margin: 14px 0; font-size: 14px; color: var(--text-sub); }
+.graph-detail .vg-legend i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--text); vertical-align: -1px; }
+.graph-detail .vg-legend i.is-learned { background: var(--accent); }

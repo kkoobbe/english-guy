@@ -840,3 +840,68 @@ def delete_collection_item(user_id, item_id) -> bool:
         _delete_items_and_marks(s, select(CollectionItem.id).where(CollectionItem.id == item_id,
                                                                   CollectionItem.user_id == user_id))
         return True
+
+
+# ---------- 学习图谱 ----------
+def studied_words(user_id) -> list:
+    """学过或正在学的词：user_word 里状态不是 new 的词，按词头排序。"""
+    stmt = (select(Word).join(UserWord, UserWord.word_id == Word.id)
+            .where(UserWord.user_id == user_id, UserWord.state != "new")
+            .order_by(Word.head))
+    with Session() as s:
+        rows = s.scalars(stmt).all()
+    return [{"word_id": w.id, "head": w.head, "phonetic": w.phonetic or "", "pos": w.pos or "",
+             "meaning": w.meaning or ""} for w in rows]
+
+
+def collected_sentences(user_id) -> list:
+    """所有收藏夹里收藏的句子和段落。"""
+    with Session() as s:
+        rows = s.scalars(select(CollectionItem).where(
+            CollectionItem.user_id == user_id, CollectionItem.kind == "sentence")
+            .order_by(CollectionItem.id)).all()
+        return [to_dict(r) for r in rows]
+
+
+def noted_marks(user_id) -> list:
+    """写了笔记的标注（高亮或收藏的句子）；笔记去掉首尾空白后不能为空。"""
+    with Session() as s:
+        rows = s.scalars(select(BookHighlight).where(
+            BookHighlight.user_id == user_id, func.trim(BookHighlight.note) != "")
+            .order_by(BookHighlight.id)).all()
+        return [to_dict(r) for r in rows]
+
+
+def word_position(word_id, exams) -> dict | None:
+    """一个词在词库里的位置：所在的考试（按 exams 的顺序取第一个包含它的）和按词头排序时它前面有几个词。
+
+    排序方式和 words_in_exam 一致。词不存在或不在任何考试里时返回 None。
+    """
+    with Session() as s:
+        word = s.get(Word, word_id)
+        if word is None:
+            return None
+        for exam in exams:
+            cond = Word.exams.contains(exam)
+            if not word.exams or exam not in word.exams:
+                continue
+            offset = s.scalar(select(func.count()).select_from(Word).where(cond, Word.head < word.head)) or 0
+            return {"exam": exam, "offset": offset,
+                    "word": {"id": word.id, "head": word.head, "phonetic": word.phonetic or "",
+                             "pos": word.pos or "", "meaning": word.meaning or ""}}
+    return None
+
+
+# ---------- 知识图谱 ----------
+def vocab_graph_words() -> list:
+    """词库里的全部单词：编号、拼写、释义和考试标签，按词头排序。"""
+    with Session() as s:
+        rows = s.scalars(select(Word).order_by(Word.head)).all()
+    return [{"id": w.id, "head": w.head, "meaning": w.meaning or "", "exams": w.exams or ""} for w in rows]
+
+
+def studied_word_ids(user_id) -> set:
+    """学过或正在学的词号。"""
+    with Session() as s:
+        return set(s.scalars(select(UserWord.word_id).where(
+            UserWord.user_id == user_id, UserWord.state != "new")).all())
