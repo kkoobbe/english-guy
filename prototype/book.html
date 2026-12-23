@@ -45,6 +45,8 @@
   var state = {
     book: null,        // 书的信息（含 chapters、marks）
     chapter: -1,       // 当前打开的章节序号
+    last: -1,          // 页面上最后一章的序号（读到章末时会把下一章接在下面）
+    loading: false,    // 正在读取后面的章节
     cache: {},         // 章节序号 -> 这一章的页面 [{ page_no, text }]
     sel: null,         // 当前选中的文字 { page, start, end, text }
     model: null,      // 最近一次模型解释 { word, phonetic, pos, meaning }
@@ -141,7 +143,7 @@
 
   function chapterIndexFor(page) {
     var idx = 0;
-    (state.book.chapters || []).forEach(function (c, i) { if (c.start_page <= page) idx = i; });
+    (state.book.chapters || []).forEach(function (c, i) { if (c.start_page <= page && hasPages(i)) idx = i; });
     return idx;
   }
 
@@ -175,28 +177,56 @@
     return [from, Math.min(to, from + 299)];
   }
 
-  function openChapter(i) {
-    if (!state.book.chapters || !state.book.chapters.length) return Promise.resolve();
-    i = Math.max(0, Math.min(i, state.book.chapters.length - 1));
-    state.chapter = i;
-    renderToc();
+  // 这个目录条目自己有没有正文。有的条目是部分的标题，和下一个条目的起始页相同，范围是空的
+  function hasPages(i) {
     var range = chapterRange(i);
+    return range[0] <= range[1];
+  }
+
+  // 从 i 往后第一个有正文的条目；后面都没有时返回 null
+  function nextWithPages(i) {
+    var chs = state.book.chapters || [];
+    while (i < chs.length) {
+      if (hasPages(i)) return i;
+      i += 1;
+    }
+    return null;
+  }
+
+  // 读出一章的正文（读过一次后放在 cache 里）
+  function loadChapter(i) {
+    if (state.cache[i]) return Promise.resolve({ code: 0, data: { pages: state.cache[i] } });
+    var range = chapterRange(i);
+    return API.fetchBookPages(state.book.id, range[0], range[1]).then(function (res) {
+      if (res.code === 0 && res.data) state.cache[i] = res.data.pages || [];
+      return res;
+    });
+  }
+
+  function openChapter(i) {
+    var chs = state.book.chapters || [];
+    if (!chs.length) return Promise.resolve();
+    // 范围是空的条目没有自己的正文，打开它下面第一章有正文的
+    i = nextWithPages(Math.max(0, Math.min(i, chs.length - 1)));
+    if (i === null) return Promise.resolve();
+    state.chapter = i;
+    state.last = i;
+    renderToc();
     var content = $("#bk-content");
     if (!state.cache[i]) content.innerHTML = '<div class="bk-loading">正文加载中…</div>';
     hideBar();
-    return (state.cache[i] ? Promise.resolve({ code: 0, data: { pages: state.cache[i] } })
-      : API.fetchBookPages(state.book.id, range[0], range[1])).then(function (res) {
+    return loadChapter(i).then(function (res) {
       if (res.code !== 0 || !res.data) {
         content.innerHTML = '<div class="bk-loading">正文加载失败：' + esc(res.message || "请稍后重试") + "</div>";
+        state.last = chs.length;      // 这一章没读出来，不再往后面接
         return;
       }
-      state.cache[i] = res.data.pages || [];
-      if (state.chapter === i) {
-        renderChapter();
-        // 切换章节后回到正文开头；从收藏的句子跳转过来时由 scrollToPage 定位，不在这里滚动
-        if (!state.jumpTo) window.scrollTo(0, 0);
-        state.jumpTo = false;
-      }
+      if (state.chapter !== i) return;
+      renderChapter();
+      // 切换章节后回到正文开头；从收藏的句子跳转过来时由 scrollToPage 定位，不在这里滚动
+      if (!state.jumpTo) window.scrollTo(0, 0);
+      state.jumpTo = false;
+      fillPage();
     });
   }
 
@@ -229,16 +259,21 @@
     return html;
   }
 
-  function renderChapter() {
-    var pages = state.cache[state.chapter] || [];
-    var html = "";
-    if (!pages.length) html = '<div class="bk-loading">这一章没有可显示的文字。</div>';
-    pages.forEach(function (p) {
+  // 页面上现在显示着的页面：当前这一章，和读到章末后接在下面的各章
+  function shownPages() {
+    var out = [];
+    for (var i = state.chapter; i <= state.last; i++) out = out.concat(state.cache[i] || []);
+    return out;
+  }
+
+  // 一章的正文。第一页：第一段是章标题，紧跟的一段首字母放大（像书里的排法）
+  function pagesHtml(i) {
+    var from = chapterRange(i)[0], html = "";
+    (state.cache[i] || []).forEach(function (p) {
       var marks = state.book.marks.filter(function (m) { return m.page_no === p.page_no; })
         .sort(function (x, y) { return x.start - y.start; });
       var paras = splitParas(p.text);
-      // 这一章的第一页：第一段是章标题，紧跟的一段首字母放大（像书里的排法）
-      var opening = p.page_no === chapterRange(state.chapter)[0] && paras.length > 1 && paras[0].text.length <= 100;
+      var opening = p.page_no === from && paras.length > 1 && paras[0].text.length <= 100;
       html += '<section class="bk-page" data-page="' + p.page_no + '"><div class="bk-page-no">第 ' + p.page_no + " 页</div>";
       paras.forEach(function (para, n) {
         var cls = opening && n === 0 ? ' class="bk-chapter-title"' : opening && n === 1 && /^[A-Z“"']/.test(para.text) ? ' class="bk-dropcap"' : "";
@@ -246,9 +281,50 @@
       });
       html += "</section>";
     });
-    $("#bk-content").innerHTML = html;
-    if (pages.length && !state.savedPage) setPageLabel(pages[0].page_no);
+    return html;
+  }
+
+  function renderChapter() {
+    var html = "";
+    for (var i = state.chapter; i <= state.last; i++) html += pagesHtml(i);
+    $("#bk-content").innerHTML = html || '<div class="bk-loading">这一章没有可显示的文字。</div>';
+    var first = shownPages()[0];
+    if (first && !state.savedPage) setPageLabel(first.page_no);
     renderNotes();
+  }
+
+  // ---------- 接着读：读到一章的末尾时，把下一章的正文接在下面，不用回目录 ----------
+  function atBottom() {
+    return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 400;
+  }
+
+  function appendNext() {
+    if (state.loading) return Promise.resolve();
+    var next = nextWithPages(state.last + 1);
+    if (next === null) return Promise.resolve();
+    state.loading = true;
+    var content = $("#bk-content");
+    var old = $("#bk-more");
+    if (old) old.remove();
+    content.insertAdjacentHTML("beforeend", '<div class="bk-loading bk-more" id="bk-more">正文加载中…</div>');
+    return loadChapter(next).then(function (res) {
+      state.loading = false;
+      var more = $("#bk-more");
+      if (res.code !== 0 || !res.data) {
+        // 留一行提示；读者再滚动到页面底部时会重新读取
+        if (more) more.textContent = "后面的正文加载失败：" + (res.message || "请稍后重试");
+        return;
+      }
+      if (more) more.remove();
+      state.last = next;
+      content.insertAdjacentHTML("beforeend", pagesHtml(next));
+      fillPage();
+    });
+  }
+
+  // 正文不满一屏时没有滚动条，读者没法往下滚动，所以打开一章后先把正文接到超过一屏
+  function fillPage() {
+    return atBottom() ? appendNext() : Promise.resolve();
   }
 
   // ---------- 笔记索引：右侧列出写了笔记的标注，点击跳到正文里的位置 ----------
@@ -283,8 +359,7 @@
   }
 
   function pageText(page) {
-    var pages = state.cache[state.chapter] || [];
-    var hit = pages.filter(function (p) { return p.page_no === page; })[0];
+    var hit = shownPages().filter(function (p) { return p.page_no === page; })[0];
     return hit ? hit.text : null;
   }
 
@@ -293,7 +368,7 @@
     var el = content.querySelector('.bk-page[data-page="' + page + '"]');
     if (!el) {
       // 这一页没有文字时，定位到它后面的第一页
-      var pages = (state.cache[state.chapter] || []).filter(function (p) { return p.page_no >= page; });
+      var pages = shownPages().filter(function (p) { return p.page_no >= page; });
       if (!pages.length) return;
       el = content.querySelector('.bk-page[data-page="' + pages[0].page_no + '"]');
     }
@@ -648,6 +723,7 @@
 
   function bindScroll() {
     window.addEventListener("scroll", function () {
+      if (atBottom()) appendNext();
       clearTimeout(state.timer);
       state.timer = setTimeout(function () {
         var page = currentPage();
