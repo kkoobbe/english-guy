@@ -144,6 +144,7 @@ class Book(Base):
     position_page = Column(Integer)                 # 上次读到的页码
     error = Column(String)                          # 解析失败的原因
     created_at = Column(String)                     # ISO 格式的时间
+    layout = Column(String)                         # original 原文样式、bilingual 对照样式
 
 
 class BookChapter(Base):
@@ -159,13 +160,31 @@ class BookChapter(Base):
 
 
 class BookPage(Base):
-    """书的一页：保存清洗后的文字，段落之间用空行分隔。没有文字的页不保存。"""
+    """书的一页：保存清洗后的文字，段落之间用空行分隔。没有文字的页不保存。
+
+    blocks 是排版信息：每一段的类型和图的位置，用 JSON 文字保存；为空表示这本书还没有排版。
+    """
 
     __tablename__ = "book_page"
 
     book_id = Column(Integer, primary_key=True)
     page_no = Column(Integer, primary_key=True)
     text = Column(Text)
+    blocks = Column(Text)
+
+
+class BookTranslation(Base):
+    """一本书某一页某一段的中文译文：按书、按页、按段落保存，删除书时一并删除。"""
+
+    __tablename__ = "book_translation"
+    __table_args__ = (UniqueConstraint("book_id", "page_no", "para_no"),)
+
+    id = Column(Integer, primary_key=True)
+    book_id = Column(Integer)
+    page_no = Column(Integer)                        # 页码，从 1 开始
+    para_no = Column(Integer)                        # 这一页的第几段，从 0 开始，和页面文字按空行切分后的顺序一致
+    zh = Column(Text)                               # 中文译文
+    created_at = Column(String)                     # ISO 格式的时间
 
 
 class BookHighlight(Base):

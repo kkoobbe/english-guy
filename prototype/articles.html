@@ -53,6 +53,13 @@
 
     <div class="grid" id="articleList" style="gap:0"></div>
 
+    <div class="bk-modal" id="layout-modal" hidden>
+      <div class="bk-dialog card" role="dialog" aria-modal="true" aria-label="选择样式">
+        <button class="bk-x" id="layout-x" aria-label="关闭">×</button>
+        <div id="layout-body"></div>
+      </div>
+    </div>
+
     <div class="empty-state card" id="emptyState" hidden>
       <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/></svg>
       <h3 style="color:var(--text)">今天没有新的推荐</h3>
@@ -205,9 +212,15 @@
         "</div>" +
         '<div class="bk-row-side">' + bookStatus(b) +
           (ready ? '<a class="btn btn-primary" href="book.html?id=' + b.id + '">' + (b.position_page ? "继续阅读" : "阅读") + "</a> " : "") +
+          '<button class="btn btn-ghost bk-layout-change" data-id="' + b.id + '" data-layout="' + esc(b.layout || "original") + '" data-title="' + esc(b.title) + '">样式</button>' +
           '<button class="btn btn-ghost bk-del" data-id="' + b.id + '" data-title="' + esc(b.title) + '">删除</button>' +
         "</div></div>";
     }).join("");
+    $("my-books").querySelectorAll(".bk-layout-change").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        openLayoutDialog(Number(btn.dataset.id), btn.dataset.layout, btn.dataset.title);
+      });
+    });
     $("my-books").querySelectorAll(".bk-del").forEach(function (btn) {
       btn.addEventListener("click", async function () {
         var msg = "删除后，这本书的章节、页面、高亮、笔记和生词清单一并删除，收藏夹里的内容会保留。确定删除《" +
@@ -252,7 +265,50 @@
     });
   }
 
-  $("upload-btn").addEventListener("click", function () { $("upload-input").click(); });
+  // ---------- 样式：上传时选一次；已经上传的书可以在这里改 ----------
+  var LAYOUTS = [
+    { id: "original", name: "原文样式", desc: "只有英文原文，每一段占满一行。" },
+    { id: "bilingual", name: "对照样式", desc: "左边是英文，右边留给这一段的译文。译文以后加入，现在右边是空的。" },
+  ];
+  var uploadLayout = "original";    // 上传时选的样式
+
+  function layoutName(id) { return (LAYOUTS.filter(function (l) { return l.id === id; })[0] || {}).name || ""; }
+
+  // bookId 为 0 表示上传新书：选好样式后接着选文件；否则修改这本书的样式
+  function openLayoutDialog(bookId, current, title) {
+    var body = $("layout-body");
+    body.innerHTML = '<div class="bk-word-head">' + (bookId ? "修改样式" : "上传 PDF") + "</div>" +
+      (bookId ? '<p class="bk-example">《' + esc(title) + "》</p>" : '<p class="bk-example">先选好这本书的样式，再选择文件。</p>') +
+      '<div class="bk-layout-opts">' + LAYOUTS.map(function (l) {
+        return '<label class="bk-layout-opt' + (l.id === current ? " is-checked" : "") + '"><input type="radio" name="bk-layout" value="' + l.id + '"' +
+          (l.id === current ? " checked" : "") + "><span><b>" + l.name + "</b><small>" + l.desc + "</small></span></label>";
+      }).join("") + "</div>" +
+      '<p class="bk-actions"><button class="btn btn-primary" id="layout-ok">' + (bookId ? "保存" : "选择文件") + "</button>" +
+      '<button class="btn btn-ghost" id="layout-cancel">取消</button></p>';
+    body.querySelectorAll('input[name="bk-layout"]').forEach(function (input) {
+      input.addEventListener("change", function () {
+        body.querySelectorAll(".bk-layout-opt").forEach(function (el) { el.classList.toggle("is-checked", el.contains(input) && input.checked); });
+      });
+    });
+    var chosen = function () { return (body.querySelector('input[name="bk-layout"]:checked') || {}).value; };
+    $("layout-ok").addEventListener("click", async function () {
+      var layout = chosen();
+      $("layout-modal").hidden = true;
+      if (!bookId) { uploadLayout = layout; $("upload-input").click(); return; }
+      showToast("正在保存…");
+      var res = await API.setBookLayout(bookId, layout);
+      if (res.code !== 0) { showToast(res.message || "保存失败"); return; }
+      showToast("已改为" + layoutName(layout));
+      loadBooks();
+    });
+    $("layout-cancel").addEventListener("click", function () { $("layout-modal").hidden = true; });
+    $("layout-modal").hidden = false;
+  }
+
+  $("layout-x").addEventListener("click", function () { $("layout-modal").hidden = true; });
+  $("layout-modal").addEventListener("click", function (e) { if (e.target === $("layout-modal")) $("layout-modal").hidden = true; });
+
+  $("upload-btn").addEventListener("click", function () { openLayoutDialog(0, uploadLayout, ""); });
   $("upload-input").addEventListener("change", async function () {
     var file = $("upload-input").files[0];
     $("upload-input").value = "";
@@ -260,7 +316,7 @@
     if (!/\.pdf$/i.test(file.name)) { showToast("请选择 PDF 文件"); return; }
     if (file.size > MAX_BOOK) { showToast("文件超过 50 MB"); return; }
     showToast("正在上传…");
-    var res = await API.uploadBook(file);
+    var res = await API.uploadBook(file, uploadLayout);
     if (res.code !== 0) { showToast(res.message || "上传失败"); return; }
     showToast("已上传，正在解析，解析完成后就可以阅读");
     loadBooks();

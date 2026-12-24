@@ -1153,6 +1153,24 @@ a.bk-row-title:hover { color: var(--accent); }
 .bk-content p.bk-dropcap::first-letter { float: left; font-size: 3.4em; line-height: .82; padding: .06em .1em 0 0; font-weight: 600; }
 .bk-content .bk-page-no { margin-bottom: 28px; text-align: center; font-variant-numeric: tabular-nums; }
 .bk-content .bk-page + .bk-page { margin-top: 56px; padding-top: 32px; border-top: 1px solid rgba(60, 45, 30, .14); }
+/* 排版：标题居中，图注和原书里的小字用小一号的字 */
+.bk-content p.bk-h { margin: 1.6em 0 .7em; text-indent: 0; text-align: center; font-size: 16px; font-weight: 700; line-height: 1.5; }
+.bk-content p.bk-h-lg { margin: 1.1em 0 1em; font-size: 24px; font-weight: 400; line-height: 1.3; }
+.bk-content p.bk-h + p.bk-h { margin-top: 0; }
+.bk-content p.bk-h-last { margin-top: 56px; padding-top: 32px; border-top: 1px solid rgba(60, 45, 30, .14); }
+.bk-content .bk-page.bk-after-h { margin-top: 0; padding-top: 0; border-top: 0; }
+.bk-content p.bk-cap { margin: 10px auto 1.5em; text-indent: 0; text-align: center; font-size: 14px; line-height: 1.6; color: #5f554b; }
+.bk-content p.bk-cap + p.bk-cap { margin-top: -1.3em; }
+.bk-content p.bk-small { font-size: 15px; line-height: 1.7; }
+.bk-fig { margin: 1.4em 0 .4em; text-align: center; }
+.bk-fig img { max-width: 100%; height: auto; border-radius: 3px; }
+.bk-page.bk-cont > .bk-fig:first-child { margin-top: 0; }
+/* 换页处断开的段落接成一段，中间只留一个很淡的页码 */
+.bk-content .bk-page.bk-tail-cont > p:last-of-type, .bk-content .bk-page.bk-cont > p:first-of-type { display: inline; }
+.bk-content .bk-page.bk-cont { margin-top: 0; padding-top: 0; border-top: 0; }
+.bk-content .bk-page.bk-cont > p:first-of-type { text-indent: 0; }
+.bk-content .bk-page.bk-cont > p:first-of-type + p { margin-top: 1.1em; }
+.bk-pm { margin: 0 .5em; font-size: 12px; color: #a99d8f; vertical-align: .15em; user-select: none; }
 .bk-mask { position: fixed; inset: 0; z-index: 70; background: rgba(30, 24, 18, .35); }
 .bk-mask[hidden] { display: none; }
 .bk-toc, .bk-notes { position: fixed; top: 0; bottom: 0; z-index: 75; width: min(320px, 86vw); max-height: none; border-radius: 0; transition: transform 220ms ease; box-shadow: var(--shadow-lg); }
@@ -1162,6 +1180,85 @@ a.bk-row-title:hover { color: var(--accent); }
 @media (max-width: 768px) {
   .bk-content { margin: 12px auto 32px; padding: 28px 20px 36px; font-size: 18px; }
   .bk-content p.bk-chapter-title { font-size: 24px; }
+}
+
+/* 读书页的对照样式：每一段左英文、右译文位置并排；标题和页码不在并排的行里，横跨整行 */
+.bk-content.is-bilingual { max-width: 1080px; padding: 48px 40px 56px; }
+.bk-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 32px; align-items: start; margin-bottom: 1.15em; }
+.bk-content.is-bilingual .bk-page-no + .bk-pair p { text-indent: 0; }
+.bk-tr { min-height: 1.8em; font-family: var(--font-body); font-size: 17px; line-height: 1.8; user-select: none; }
+/* 接起来的段落：两栏的排法不变，英文只在左栏、右栏留给译文；去掉两段之间的间距，淡页码放在两栏中间 */
+.bk-content.is-bilingual .bk-page.bk-tail-cont > .bk-pair:last-of-type { margin-bottom: 0; }
+.bk-content.is-bilingual .bk-page.bk-cont > .bk-pm + .bk-pair p { text-indent: 0; }
+.bk-content.is-bilingual .bk-page.bk-cont { position: relative; }
+.bk-content.is-bilingual .bk-page.bk-cont > .bk-pm { position: absolute; left: 50%; top: -10px; transform: translateX(-50%); margin: 0; line-height: 1; }
+/* 图片不超过一栏的宽度（整行的一半减去栏间距的一半），居中 */
+.bk-content.is-bilingual .bk-fig img { max-width: calc(50% - 16px); }
+/* 横跨整行的标题、小标题、图注：译文显示在英文下面，同样居中 */
+.bk-full { margin-bottom: 1.2em; }
+.bk-full + .bk-full { margin-top: 0; }
+.bk-content .bk-full > p { margin-bottom: .2em; }
+.bk-zh { margin: 0; text-indent: 0; text-align: center; font-family: var(--font-body); font-size: 15px; line-height: 1.6; color: #5f554b; user-select: none; }
+.bk-tr-status { font-family: var(--font-body); font-size: 13px; color: var(--text-sub); }
+.bk-tr-status.is-error { color: #c86e64; }
+.bk-untranslated { margin: 0 0 32px; text-align: center; text-indent: 0; font-family: var(--font-body); font-size: 14px; color: var(--text-sub); user-select: none; }
+
+/* 选择样式：上传时和修改样式时用的小对话框 */
+.bk-layout-opts { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; }
+.bk-layout-opt { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); cursor: pointer; transition: border-color 160ms ease, background 160ms ease; }
+.bk-layout-opt:hover { background: var(--surface-2); }
+.bk-layout-opt.is-checked { border-color: var(--accent); background: var(--hit); }
+.bk-layout-opt input { margin-top: 4px; accent-color: var(--accent); flex: none; }
+.bk-layout-opt span { display: flex; flex-direction: column; gap: 4px; }
+.bk-layout-opt small { font-size: 13px; line-height: 1.6; color: var(--text-sub); }
+.bk-page-input { width: 64px; padding: 3px 6px; font-family: var(--font-body); font-size: 14px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.bk-page-input:focus { outline: none; border-color: var(--accent); }
+.bk-check { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 15px; cursor: pointer; }
+.bk-check input { accent-color: var(--accent); }
+
+/* 导出 PDF：打印视图平时不显示，打印时页面上只显示它。页面像读书页一样一页接一页连续排下来，不另起一张纸 */
+.bk-print { display: none; }
+@media print {
+  /* 纸的四边不留白边，由导出视图自己留出边距：这样读书页的米色底色能铺满整张纸。
+     print-color-adjust: exact 让底色、分隔线和标记的颜色不依赖打印窗口里的「背景图形」选项 */
+  @page { margin: 0; }
+  body > :not(#bk-print) { display: none !important; }
+  body { margin: 0; background: #fbf7ee; }
+  #bk-print.bk-content { display: block; margin: 0; padding: 18mm 20mm 22mm; max-width: none; background: #fbf7ee; box-shadow: none; border-radius: 0;
+    font-family: Georgia, "Iowan Old Style", "Times New Roman", serif; font-size: 12pt; line-height: 1.6; color: #2b2520;
+    print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .pr-head { padding: 42mm 0 6mm; text-align: center; break-after: page; }
+  .pr-title { font-size: 22pt; line-height: 1.3; }
+  .pr-sub { margin-top: 8mm; font-size: 11pt; color: #555; }
+  /* 书里的一页不单独占一张纸；页码这一行要和它下面的正文在同一张纸上 */
+  #bk-print .bk-page { break-inside: auto; }
+  #bk-print .bk-page + .bk-page { margin-top: 3em; padding-top: 1.7em; }
+  #bk-print .bk-page-no { margin-bottom: 1.5em; font-size: 10pt; break-after: avoid; }
+  #bk-print p.bk-h-last { margin-top: 3em; padding-top: 1.7em; }
+  #bk-print .bk-page-no, #bk-print .bk-pm, #bk-print p.bk-chapter-title, #bk-print p.bk-h, #bk-print p.bk-h-lg { break-after: avoid; }
+  /* 一段的英文和中文并排，整段不拆开（拆开后左右两栏会错位），放不进剩下位置时整段挪到下一张纸 */
+  #bk-print .bk-pair { column-gap: 8mm; break-inside: avoid; }
+  /* 图片最高 120 毫米：太高的图放不进剩下的位置时，会把后面的内容整体推到下一张纸，留下大片空白 */
+  #bk-print .bk-fig { margin: 3mm 0; text-align: center; break-inside: avoid; }
+  #bk-print .bk-fig img { max-width: 100%; max-height: 120mm; height: auto; }
+  #bk-print.is-bilingual .bk-fig img { max-width: calc(50% - 4mm); }
+  /* 对照样式两栏并排：每一栏约 81 毫米宽，中文用 11 磅；译文行高和英文行高取齐 */
+  #bk-print.bk-content.is-bilingual { font-size: 11pt; line-height: 1.7; }
+  #bk-print .bk-tr, #bk-print .bk-zh { font-size: 11pt; line-height: 1.7; }
+  #bk-print p.bk-chapter-title { font-size: 20pt; }
+  #bk-print p.bk-h-lg { font-size: 16pt; }
+  #bk-print p.bk-h { font-size: 12pt; }
+  #bk-print p.bk-cap, #bk-print p.bk-small { font-size: 10pt; }
+  .bk-print .bk-mk { padding: 0; border-radius: 2px; box-shadow: none; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .bk-print .bk-hl { background: #f0d98a; }
+  .bk-print .bk-green { background: #c3dcc3; }
+  .bk-print .bk-blue { background: #bcd0e8; }
+  .bk-print .bk-red { background: #e8bcb6; }
+  .bk-print .bk-ex { background: none; border-bottom: 1px dotted #000; }
+  .pr-notes { margin-top: 6mm; padding-top: 3mm; border-top: 1px solid #999; break-inside: avoid; }
+  .pr-note { display: flex; gap: 8px; margin-bottom: 3mm; font-size: 10pt; line-height: 1.5; }
+  .pr-quote { flex: none; max-width: 45%; color: #555; }
+  .pr-text { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
 }
 
 /* ---------- 收藏夹：读书页的收藏夹选择框、收藏夹页面（collections.html）、推荐阅读页的入口 ---------- */

@@ -53,6 +53,7 @@
     savedPage: 0,      // 已经保存过的阅读位置
     timer: null,
     pollTimer: null,
+    translation: null, // 最近一次查到的翻译进度
   };
 
   function $(sel) { return document.querySelector(sel); }
@@ -117,12 +118,24 @@
         '<div class="bk-tools"><button class="btn btn-ghost" id="bk-toc-btn" aria-expanded="false">目录</button>' +
         '<button class="btn btn-ghost" id="bk-notes-btn" aria-expanded="false">笔记</button>' +
         '<span class="tag" id="bk-page-no">第 ' + (b.position_page || 1) + " 页</span>" +
+        '<button class="btn btn-ghost" id="bk-layout-btn" title="修改这本书的样式">样式：原文</button>' +
+        '<button class="btn btn-ghost" id="bk-export-btn" title="把整本书或一部分导出成 PDF">导出 PDF</button>' +
+        '<button class="btn btn-ghost" id="bk-translate-btn" title="在后台把这本书翻译成中文">翻译这本书</button>' +
+        '<button class="btn btn-ghost" id="bk-stop-btn" style="display:none" title="做完当前这一批后停下">停止翻译</button>' +
+        '<span class="bk-tr-status" id="bk-tr-status"></span>' +
         '<button class="btn btn-ghost" id="bk-words-btn">生词清单（' + (b.word_count || 0) + "）</button></div></div>" +
       '<div class="bk-layout"><article class="bk-content card" id="bk-content"></article></div>' +
         '<div class="bk-mask" id="bk-mask" hidden></div>' +
         '<nav class="bk-toc card" id="bk-toc" aria-label="目录"></nav>' +
         '<aside class="bk-notes card" id="bk-notes" aria-label="笔记"></aside>';
     $("#bk-words-btn").addEventListener("click", openWords);
+    setLayoutLabel();
+    $("#bk-layout-btn").addEventListener("click", function () { openLayoutDialog(); });
+    $("#bk-export-btn").addEventListener("click", openExportDialog);
+    $("#bk-translate-btn").addEventListener("click", openTranslateDialog);
+    $("#bk-stop-btn").addEventListener("click", function () {
+      API.stopTranslation(state.book.id).then(function (res) { if (res.code === 0) renderTranslation(res.data); });
+    });
     $("#bk-toc-btn").addEventListener("click", function () { toggleDrawer("toc"); });
     $("#bk-notes-btn").addEventListener("click", function () { toggleDrawer("notes"); });
     $("#bk-mask").addEventListener("click", function () { toggleDrawer(null); });
@@ -139,6 +152,7 @@
       while (i + 1 < (b.chapters || []).length && !(state.cache[i] || []).length) i += 1;
       if (i !== state.chapter) openChapter(i);
     });
+    pollTranslation();
   }
 
   function chapterIndexFor(page) {
@@ -193,9 +207,9 @@
     return null;
   }
 
-  // 读出一章的正文（读过一次后放在 cache 里）
-  function loadChapter(i) {
-    if (state.cache[i]) return Promise.resolve({ code: 0, data: { pages: state.cache[i] } });
+  // 读出一章的正文（读过一次后放在 cache 里）；force 为真时重新读取，用来拿到新翻好的段落
+  function loadChapter(i, force) {
+    if (state.cache[i] && !force) return Promise.resolve({ code: 0, data: { pages: state.cache[i] } });
     var range = chapterRange(i);
     return API.fetchBookPages(state.book.id, range[0], range[1]).then(function (res) {
       if (res.code === 0 && res.data) state.cache[i] = res.data.pages || [];
@@ -266,27 +280,152 @@
     return out;
   }
 
-  // 一章的正文。第一页：第一段是章标题，紧跟的一段首字母放大（像书里的排法）
-  function pagesHtml(i) {
-    var from = chapterRange(i)[0], html = "";
-    (state.cache[i] || []).forEach(function (p) {
-      var marks = state.book.marks.filter(function (m) { return m.page_no === p.page_no; })
-        .sort(function (x, y) { return x.start - y.start; });
-      var paras = splitParas(p.text);
-      var opening = p.page_no === from && paras.length > 1 && paras[0].text.length <= 100;
-      html += '<section class="bk-page" data-page="' + p.page_no + '"><div class="bk-page-no">第 ' + p.page_no + " 页</div>";
-      paras.forEach(function (para, n) {
-        var cls = opening && n === 0 ? ' class="bk-chapter-title"' : opening && n === 1 && /^[A-Z“"']/.test(para.text) ? ' class="bk-dropcap"' : "";
-        html += "<p" + cls + ' data-offset="' + para.start + '">' + paraHtml(para, marks, p.text) + "</p>";
+  // ---------- 样式：对照样式的书每一段左边英文、右边留给译文；窄屏放不下两栏，按原文样式显示 ----------
+  var LAYOUT_NAMES = { original: "原文", bilingual: "对照" };
+
+  function isBilingual() {
+    return state.book.layout === "bilingual" && window.innerWidth >= 768;
+  }
+
+  function setLayoutLabel() {
+    $("#bk-layout-btn").textContent = "样式：" + (LAYOUT_NAMES[state.book.layout] || "原文");
+  }
+
+  function applyLayout() {
+    $("#bk-content").classList.toggle("is-bilingual", isBilingual());
+  }
+
+  function openLayoutDialog() {
+    var options = Object.keys(LAYOUT_NAMES).map(function (id) {
+      return '<label class="bk-layout-opt' + (id === state.book.layout ? " is-checked" : "") + '"><input type="radio" name="bk-layout" value="' + id + '"' +
+        (id === state.book.layout ? " checked" : "") + "><span><b>" + LAYOUT_NAMES[id] + "样式</b><small>" +
+        (id === "original" ? "只有英文原文，每一段占满一行。" : "左边是英文，右边留给这一段的译文。") + "</small></span></label>";
+    }).join("");
+    openModal('<div class="bk-word-head">修改样式</div><div class="bk-layout-opts">' + options + "</div>" +
+      '<p class="bk-actions"><button class="btn btn-primary" id="bk-layout-ok">保存</button><button class="btn btn-ghost" id="bk-layout-close">取消</button></p>');
+    dialogBody.querySelectorAll('input[name="bk-layout"]').forEach(function (input) {
+      input.addEventListener("change", function () {
+        dialogBody.querySelectorAll(".bk-layout-opt").forEach(function (el) { el.classList.toggle("is-checked", el.contains(input) && input.checked); });
       });
+    });
+    $("#bk-layout-ok").addEventListener("click", async function () {
+      var layout = (dialogBody.querySelector('input[name="bk-layout"]:checked') || {}).value;
+      var res = await API.setBookLayout(state.book.id, layout);
+      if (res.code !== 0) { showToast(res.message || "保存失败"); return; }
+      state.book.layout = res.data.layout;
+      setLayoutLabel();
+      closeModal();
+      renderChapter();
+      showToast("已改为" + (LAYOUT_NAMES[state.book.layout] || "") + "样式");
+    });
+    $("#bk-layout-close").addEventListener("click", closeModal);
+  }
+
+  // 窗口宽度跨过 768 像素时，对照样式的书要在两栏和单栏之间切换
+  window.matchMedia("(min-width: 768px)").addEventListener("change", function () {
+    if (state.book && state.book.layout === "bilingual" && state.chapter >= 0) renderChapter();
+  });
+
+  // ---------- 排版信息（重新排版过的书才有）：每一段的类型，和图插在第几段之前 ----------
+  var TYPE_CLASS = { title: "bk-h bk-h-lg", heading: "bk-h", caption: "bk-cap", small: "bk-small" };
+  var SENTENCE_END = /[.!?”’):;*…]$/;            // 段落到这里已经是一句完整的话
+
+  function blockInfo(p) {
+    var b = p.blocks;
+    return b && b.types && b.types.length === splitParas(p.text).length ? b : null;
+  }
+
+  // 这一页显示出来的段落（图里的字不单独显示）的序号
+  function shownParas(p) {
+    var info = blockInfo(p);
+    return splitParas(p.text).map(function (para, n) { return n; })
+      .filter(function (n) { return !info || info.types[n] !== "figure"; });
+  }
+
+  function figureHtml(pageNo, fig) {
+    var size = fig.w && fig.h ? ' width="' + fig.w + '" height="' + fig.h + '"' : "";
+    return '<figure class="bk-fig"><img src="/api/mybooks/' + state.book.id + "/figures/" + encodeURIComponent(fig.file) +
+      '" alt="第 ' + pageNo + ' 页的图"' + size + ' loading="lazy"></figure>';
+  }
+
+  // 每一页和上一页的关系：cont 是段落在换页处断开；afterH 是上一页的最后一段是标题（分隔线画到标题上面）
+  function pageRelations(pages) {
+    var cont = [false], afterH = [false];
+    pages.forEach(function (p, k) {
+      cont.push(false);
+      afterH.push(false);
+      var info = blockInfo(p), shown = shownParas(p);
+      var prev = pages[k - 1], prevInfo = k ? blockInfo(prev) : null, prevShown = k ? shownParas(prev) : [];
+      if (!info || !prevInfo || !shown.length || !prevShown.length) return;
+      var last = prevShown[prevShown.length - 1];
+      cont[k] = prevInfo.types[last] === "body" && !SENTENCE_END.test(splitParas(prev.text)[last].text) && info.types[shown[0]] === "body";
+      afterH[k] = !cont[k] && (prevInfo.types[last] === "heading" || prevInfo.types[last] === "title");
+    });
+    return { cont: cont, afterH: afterH };
+  }
+
+  // 一页的正文：段落、图和对照样式下右栏的译文。读书页和导出视图共用这一段代码。
+  // opts.bilingual 对照样式；opts.withMarks 带高亮；opts.trans 这一页的译文（与段落顺序相同）；opts.cls(n, para, type) 给段落附加的类
+  function pageBodyHtml(p, opts) {
+    var marks = opts.withMarks ? state.book.marks.filter(function (m) { return m.page_no === p.page_no; })
+      .sort(function (x, y) { return x.start - y.start; }) : [];
+    var paras = splitParas(p.text), info = blockInfo(p), figs = info ? info.figures.slice() : [], html = "";
+    paras.forEach(function (para, n) {
+      var type = info ? info.types[n] : "";
+      if (type === "figure") return;
+      while (figs.length && figs[0].before <= n) html += figureHtml(p.page_no, figs.shift());
+      var cls = opts.cls ? opts.cls(n, para, type) : [];
+      if (TYPE_CLASS[type]) cls.push(TYPE_CLASS[type]);
+      var pHtml = "<p" + (cls.length ? ' class="' + cls.join(" ") + '"' : "") + ' data-offset="' + para.start + '">' +
+        (opts.withMarks ? paraHtml(para, marks, p.text) : esc(para.text)) + "</p>";
+      var zh = (opts.trans || [])[n];
+      // 对照样式：标题、图注横跨整行，译文在英文下面；其余每一段和它的译文位置并排成一行
+      if (!opts.bilingual) html += pHtml;
+      else if (TYPE_CLASS[type]) html += '<div class="bk-full">' + pHtml + (zh ? '<p class="bk-zh">' + esc(zh) + "</p>" : "") + "</div>";
+      else html += '<div class="bk-pair">' + pHtml + '<div class="bk-tr">' + esc(zh || "") + "</div></div>";
+    });
+    while (figs.length) html += figureHtml(p.page_no, figs.shift());
+    return html;
+  }
+
+  function hasTranslation(p) {
+    return (p.trans || []).some(Boolean);
+  }
+
+  // 一组连续的页面，一页接一页排下来。读书页和导出视图共用这一段代码，所以导出的样子和读书页相同。
+  // opts.bilingual 对照样式；opts.withMarks 带高亮；opts.chapterStarts 各章第一页的页码（第一段当章标题、下一段首字母放大）；
+  // opts.afterPage(p) 加在这一页末尾的内容
+  function pagesBodyHtml(pages, opts) {
+    var rel = pageRelations(pages), html = "";
+    pages.forEach(function (p, k) {
+      var shown = shownParas(p), first = opts.chapterStarts.indexOf(p.page_no) >= 0;
+      html += '<section class="bk-page' + (rel.cont[k] ? " bk-cont" : "") + (rel.cont[k + 1] ? " bk-tail-cont" : "") +
+        (rel.afterH[k] ? " bk-after-h" : "") + '" data-page="' + p.page_no + '">' +
+        (rel.cont[k] ? '<span class="bk-pm">' + p.page_no + "</span>" : '<div class="bk-page-no">第 ' + p.page_no + " 页</div>") +
+        pageBodyHtml(p, { bilingual: opts.bilingual, withMarks: opts.withMarks, trans: p.trans, cls: function (n, para, type) {
+          var cls = [];
+          if (first && shown.length > 1 && n === shown[0] && para.text.length <= 100) cls.push("bk-chapter-title");
+          else if (first && n === shown[1] && !TYPE_CLASS[type] && /^[A-Z“"']/.test(para.text)) cls.push("bk-dropcap");
+          if (rel.afterH[k + 1] && n === shown[shown.length - 1]) cls.push("bk-h-last");
+          return cls;
+        } });
+      if (opts.afterPage) html += opts.afterPage(p);
       html += "</section>";
     });
     return html;
   }
 
+  // 一章的正文。第一页：第一段是章标题，紧跟的一段首字母放大（像书里的排法）
+  function pagesHtml(i) {
+    var html = "", bilingual = isBilingual(), pages = state.cache[i] || [];
+    if (bilingual && !pages.some(hasTranslation)) html += '<p class="bk-untranslated">这一章还没有翻译</p>';
+    return html + pagesBodyHtml(pages, { bilingual: bilingual, withMarks: true, chapterStarts: [chapterRange(i)[0]] });
+  }
+
   function renderChapter() {
     var html = "";
     for (var i = state.chapter; i <= state.last; i++) html += pagesHtml(i);
+    applyLayout();
     $("#bk-content").innerHTML = html || '<div class="bk-loading">这一章没有可显示的文字。</div>';
     var first = shownPages()[0];
     if (first && !state.savedPage) setPageLabel(first.page_no);
@@ -575,6 +714,12 @@
   }
 
   // ---------- 查词 ----------
+  // 词库把释义里的换行存成「\n」两个字符；这里把它和真正的换行都显示成换行
+  function defHtml(pos, meaning) {
+    return [pos || ""].concat(String(meaning || "").split(/\\n|\n/))
+      .map(function (s) { return s.trim(); }).filter(Boolean).map(esc).join("<br>");
+  }
+
   function showWord(html) {
     openModal('<div class="bk-word">' + html + "</div>");
     // 浮层里的「加入背词」用的是当前选中的词
@@ -601,14 +746,14 @@
       var d = ex.data;
       state.model = { word: word.toLowerCase(), phonetic: d.phonetic || "", pos: d.pos || "", meaning: d.meaning || "" };
       showWord('<div class="bk-word-head">' + esc(word) + '</div><div class="bk-word-def"><span class="tag tag-primary">模型解释</span> ' +
-        esc(d.phonetic || "") + " " + esc(d.pos || "") + " " + esc(d.meaning || "") + "</div>" +
+        esc(d.phonetic || "") + (d.pos || d.meaning ? "<br>" + defHtml(d.pos, d.meaning) : "") + "</div>" +
         (d.example ? '<p class="bk-example">' + esc(d.example) + "</p>" : "") +
         '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button></p>');
       return;
     }
     var w = res.data;
     showWord('<div class="bk-word-head">' + esc(w.head) + "</div>" +
-      '<div class="bk-word-def"><span class="phonetic">' + esc(w.phonetic || "") + "</span> " + esc(w.pos || "") + " " + esc(w.meaning || "") + "</div>" +
+      '<div class="bk-word-def"><span class="phonetic">' + esc(w.phonetic || "") + "</span><br>" + defHtml(w.pos, w.meaning) + "</div>" +
       (w.examples || []).map(function (s) { return '<p class="bk-example">' + esc(s) + "</p>"; }).join("") +
       '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button></p>');
   }
@@ -693,6 +838,69 @@
     $("#bk-close").addEventListener("click", closeModal);
   }
 
+  // ---------- 整本书翻译：点了才开始，在后台按批进行；翻译中每隔几秒查一次进度 ----------
+  function renderTranslation(st) {
+    var label = $("#bk-tr-status");
+    if (!label) return;
+    $("#bk-stop-btn").style.display = st.status === "translating" ? "" : "none";
+    label.classList.toggle("is-error", st.status === "error");
+    if (st.status === "translating") label.textContent = "翻译中 " + st.done + "/" + st.total;
+    else if (st.status === "error") label.textContent = "翻译出错，稍后再试";
+    else if (st.status === "stopped") label.textContent = "已停止，已翻 " + st.done + "/" + st.total + " 段";
+    else if (st.status === "done") label.textContent = "译文完整";
+    else label.textContent = "";
+  }
+
+  // 重新读取页面上已经打开的章节，让新翻好的段落显示出来
+  function refreshShownChapters() {
+    var jobs = [];
+    for (var i = state.chapter; i <= state.last; i++) jobs.push(loadChapter(i, true));
+    Promise.all(jobs).then(function () { if (state.book) renderChapter(); });
+  }
+
+  function pollTranslation() {
+    clearTimeout(state.trTimer);
+    return API.fetchTranslation(state.book.id).then(function (res) {
+      if (res.code !== 0 || !res.data) return;
+      var was = state.translation;
+      state.translation = res.data;
+      renderTranslation(res.data);
+      if (was && res.data.done > was.done) refreshShownChapters();
+      if (res.data.status === "translating") state.trTimer = setTimeout(pollTranslation, 3000);
+    });
+  }
+
+  // 点击「翻译这本书」：先显示规模，确认后才开始
+  function openTranslateDialog() {
+    var head = '<div class="bk-word-head">翻译这本书</div>';
+    openModal(head + '<div class="bk-loading">正在统计…</div>');
+    API.fetchTranslation(state.book.id).then(function (res) {
+      if (modal.hidden) return;
+      if (res.code !== 0) { dialogBody.innerHTML = head + "<p>" + esc(res.message || "读取失败") + "</p>"; return; }
+      var st = res.data, left = st.total - st.done;
+      if (st.status === "translating") { closeModal(); showToast("这本书正在翻译中"); return; }
+      if (!left) { state.translation = st; renderTranslation(st); closeModal(); showToast("这本书的译文已经完整"); return; }
+      dialogBody.innerHTML = head + "<p>这本书共有 " + st.total + " 段需要翻译" +
+        (st.done ? "，其中 " + st.done + " 段已有译文，这次只翻译剩下的 " + left + " 段" : "") + "。</p>" +
+        '<p class="bk-example">翻译在后台进行，期间可以照常阅读，也可以中途停止。整个过程会持续调用模型并产生费用。</p>' +
+        '<p class="bk-actions"><button class="btn btn-primary" id="bk-tr-go">' + (st.done ? "继续翻译" : "开始翻译") +
+        '</button><button class="btn btn-ghost" id="bk-tr-cancel">取消</button></p>';
+      $("#bk-tr-cancel").addEventListener("click", closeModal);
+      $("#bk-tr-go").addEventListener("click", async function () {
+        var res = await API.startTranslation(state.book.id);
+        if (res.code !== 0) {
+          closeModal();
+          showToast(res.message || "没有开始翻译");
+          pollTranslation();
+          return;
+        }
+        closeModal();
+        pollTranslation();
+        showToast("已开始翻译");
+      });
+    });
+  }
+
   // ---------- 生词清单 ----------
   function openWords() {
     openModal('<div class="bk-word-head">生词清单</div><div class="bk-loading">加载中…</div>');
@@ -705,10 +913,104 @@
       dialogBody.innerHTML = '<div class="bk-word-head">生词清单</div>' + (list.length ? "" : "<p>读书时选中单词，点「加入背词」，词就会出现在这里。</p>") +
         list.map(function (w) {
           return '<div class="bk-word-row"><div><span class="bk-word-head">' + esc(w.head) + "</span> <span class=\"phonetic\">" + esc(w.phonetic || "") + "</span></div>" +
-            '<div class="bk-word-def">' + esc(w.pos || "") + " " + esc(w.meaning || "") + "</div>" +
+            '<div class="bk-word-def">' + defHtml(w.pos, w.meaning) + "</div>" +
             (w.sentence ? '<p class="bk-example">' + esc(w.sentence) + "</p>" : "") + "</div>";
         }).join("");
     });
+  }
+
+  // ---------- 导出 PDF：把要导出的页面放进一个打印视图，再用浏览器的打印功能存成 PDF ----------
+  // 打印结束后把打印视图从页面上拿掉
+  window.addEventListener("afterprint", function () {
+    var view = document.getElementById("bk-print");
+    if (view) view.remove();
+  });
+
+  function openExportDialog() {
+    var range = chapterRange(state.chapter);
+    var last = Math.min(range[1], state.book.page_count || range[1]);
+    openModal('<div class="bk-word-head">导出 PDF</div><div class="bk-layout-opts">' +
+      '<label class="bk-layout-opt is-checked"><input type="radio" name="bk-range" value="chapter" checked><span><b>正在读的这一章</b><small>第 ' +
+        range[0] + "–" + last + " 页</small></span></label>" +
+      '<label class="bk-layout-opt"><input type="radio" name="bk-range" value="book"><span><b>整本书</b><small>共 ' + (state.book.page_count || 0) + " 页</small></span></label>" +
+      '<label class="bk-layout-opt"><input type="radio" name="bk-range" value="pages"><span><b>起止页码</b><small>从第 <input class="bk-page-input" id="bk-exp-from" type="number" min="1" value="' +
+        range[0] + '"> 页到第 <input class="bk-page-input" id="bk-exp-to" type="number" min="1" value="' + last + '"> 页</small></span></label>' +
+      "</div>" +
+      '<label class="bk-check"><input type="checkbox" id="bk-exp-hl" checked>带高亮</label>' +
+      '<label class="bk-check"><input type="checkbox" id="bk-exp-note">带笔记（放在每一页内容的后面）</label>' +
+      '<p class="bk-actions"><button class="btn btn-primary" id="bk-exp-ok">导出</button><button class="btn btn-ghost" id="bk-exp-close">取消</button></p>' +
+      '<p class="bk-example">点「导出」后会打开浏览器的打印窗口。在「目标打印机」里选「另存为 PDF」，再点「存储」。</p>');
+    dialogBody.querySelectorAll('input[name="bk-range"]').forEach(function (input) {
+      input.addEventListener("change", function () {
+        dialogBody.querySelectorAll(".bk-layout-opt").forEach(function (el) { el.classList.toggle("is-checked", el.contains(input) && input.checked); });
+      });
+    });
+    $("#bk-exp-close").addEventListener("click", closeModal);
+    $("#bk-exp-ok").addEventListener("click", exportPdf);
+  }
+
+  // 读出从 from 到 to 的页面；接口一次最多读 300 页
+  function fetchPages(from, to) {
+    function next(at) {
+      var end = Math.min(at + 299, to);
+      return API.fetchBookPages(state.book.id, at, end).then(function (res) {
+        if (res.code !== 0 || !res.data) throw new Error(res.message || "正文读取失败");
+        var pages = res.data.pages || [];
+        return end < to ? next(end + 1).then(function (rest) { return pages.concat(rest); }) : pages;
+      });
+    }
+    return next(from);
+  }
+
+  // 每一页是一个分页，页码在下方；带笔记时，这一页的笔记列在内容后面。
+  // 页面、图、左右两栏都和读书页用同一段代码输出，一页接一页连续排下来（不另起一张纸），所以导出的样子和读书页相同。
+  // 标题页之后是正文；选了带笔记时，笔记加在它所在的那一页后面
+  function printHtml(pages, withMarks, withNotes) {
+    if (!pages.length) return "";
+    var html = '<header class="pr-head"><div class="pr-title">' + esc(state.book.title) + '</div><div class="pr-sub">第 ' +
+      pages[0].page_no + "–" + pages[pages.length - 1].page_no + " 页</div></header>";
+    return html + pagesBodyHtml(pages, {
+      bilingual: isBilingual(), withMarks: withMarks,
+      chapterStarts: [1].concat((state.book.chapters || []).map(function (c) { return c.start_page; })),
+      afterPage: withNotes ? function (p) {
+        var notes = state.book.marks.filter(function (m) { return m.page_no === p.page_no && (m.note || "").trim(); });
+        return notes.length ? '<div class="pr-notes">' + notes.map(function (m) {
+          return '<div class="pr-note"><span class="pr-quote">' + esc(m.text) + "</span><span class=\"pr-text\">" + esc(m.note) + "</span></div>";
+        }).join("") + "</div>" : "";
+      } : null,
+    });
+  }
+
+  async function exportPdf() {
+    var mode = (dialogBody.querySelector('input[name="bk-range"]:checked') || {}).value;
+    var from, to;
+    if (mode === "book") { from = 1; to = state.book.page_count || 1; }
+    else if (mode === "pages") {
+      from = Number($("#bk-exp-from").value), to = Number($("#bk-exp-to").value);
+      if (!(from >= 1) || !(to >= from) || Math.floor(from) !== from || Math.floor(to) !== to) { showToast("页码范围不对：开始页要在结束页之前"); return; }
+      to = Math.min(to, state.book.page_count || to);
+    } else { var r = chapterRange(state.chapter); from = r[0]; to = Math.min(r[1], state.book.page_count || r[1]); }
+    var withMarks = $("#bk-exp-hl").checked, withNotes = $("#bk-exp-note").checked;
+    dialogBody.innerHTML = '<div class="bk-word-head">导出 PDF</div><div class="bk-loading">正在读取第 ' + from + "–" + to + " 页…</div>";
+    var pages;
+    try { pages = await fetchPages(from, to); }
+    catch (err) { dialogBody.innerHTML = '<div class="bk-word-head">导出 PDF</div><p>' + esc(err.message) + "</p>"; return; }
+    if (!pages.length) { dialogBody.innerHTML = '<div class="bk-word-head">导出 PDF</div><p>这个范围里没有文字。</p>'; return; }
+    closeModal();
+    var old = document.getElementById("bk-print");
+    if (old) old.remove();
+    var view = document.createElement("div");
+    view.id = "bk-print";
+    view.className = "bk-print bk-content" + (isBilingual() ? " is-bilingual" : "");
+    view.innerHTML = printHtml(pages, withMarks, withNotes);
+    document.body.appendChild(view);
+    // 等图加载完再打开打印窗口（最多等 4 秒）
+    var imgs = Array.prototype.slice.call(view.querySelectorAll("img")).filter(function (im) { return !im.complete; });
+    await Promise.race([
+      Promise.all(imgs.map(function (im) { return new Promise(function (done) { im.onload = im.onerror = done; }); })),
+      new Promise(function (done) { setTimeout(done, 4000); }),
+    ]);
+    window.print();
   }
 
   // ---------- 阅读位置 ----------

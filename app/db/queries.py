@@ -9,11 +9,12 @@ from datetime import date, datetime
 
 import json
 
-from sqlalchemy import and_, delete, func, insert, or_, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, tuple_, update
 
 from .models import (
-    AnswerLog, Article, ArticleStatus, Book, BookChapter, BookHighlight, BookPage, BookWord, Collection,
-    CollectionItem, ModelAnswer, SavedExerciseSet, User, UserSetting, UserWord, Word, WordRelation, to_dict,
+    AnswerLog, Article, ArticleStatus, Book, BookChapter, BookHighlight, BookPage, BookTranslation, BookWord,
+    Collection, CollectionItem, ModelAnswer, SavedExerciseSet, User, UserSetting, UserWord, Word, WordRelation,
+    to_dict,
 )
 from .session import Session
 
@@ -527,14 +528,21 @@ def add_model_answer(kind, input_hash, input_text, model, result, created_at) ->
 
 
 # ---------- 上传的书 ----------
-def add_book(user_id, title, file_path, created_at) -> int:
+def add_book(user_id, title, file_path, created_at, layout="original") -> int:
     """上传后先记一本书，状态是正在解析；返回书号。"""
     with Session() as s, s.begin():
         row = Book(user_id=user_id, title=title, file_path=file_path, status="parsing",
-                   progress=0, created_at=created_at)
+                   progress=0, created_at=created_at, layout=layout)
         s.add(row)
         s.flush()
         return row.id
+
+
+def set_book_layout(book_id, layout) -> bool:
+    """修改一本书的样式；书不存在时返回 False。"""
+    with Session() as s, s.begin():
+        result = s.execute(update(Book).where(Book.id == book_id).values(layout=layout))
+        return result.rowcount > 0
 
 
 def book_by_id(book_id):
@@ -573,7 +581,7 @@ def finish_book_parse(book_id, chapters, pages, page_count) -> None:
         for c in chapters:
             s.add(BookChapter(book_id=book_id, title=c["title"], level=c["level"], start_page=c["start_page"]))
         for p in pages:
-            s.add(BookPage(book_id=book_id, page_no=p["page_no"], text=p["text"]))
+            s.add(BookPage(book_id=book_id, page_no=p["page_no"], text=p["text"], blocks=p.get("blocks")))
 
 
 def list_books(user_id) -> list:
@@ -611,10 +619,50 @@ def book_chapters(book_id) -> list:
 def book_pages(book_id, start, end) -> list:
     """起始页码之间的每一页的文字，按页码排序。"""
     with Session() as s:
-        rows = s.execute(select(BookPage.page_no, BookPage.text)
+        rows = s.execute(select(BookPage.page_no, BookPage.text, BookPage.blocks)
                          .where(BookPage.book_id == book_id, BookPage.page_no >= start,
                                 BookPage.page_no <= end).order_by(BookPage.page_no)).all()
-        return [{"page_no": r[0], "text": r[1]} for r in rows]
+        return [{"page_no": r[0], "text": r[1], "blocks": r[2]} for r in rows]
+
+
+def book_page_texts(book_id) -> list:
+    """这本书每一页的文字，[(页码, 文字), ...]，按页码排序。"""
+    with Session() as s:
+        return [(r[0], r[1]) for r in s.execute(select(BookPage.page_no, BookPage.text)
+                                               .where(BookPage.book_id == book_id).order_by(BookPage.page_no))]
+
+
+def save_book_blocks(book_id, items) -> None:
+    """保存每一页的排版信息，items 是 [(页码, blocks), ...]；页面文字不变。"""
+    with Session() as s, s.begin():
+        for page_no, blocks in items:
+            s.execute(update(BookPage).where(BookPage.book_id == book_id, BookPage.page_no == page_no)
+                     .values(blocks=blocks))
+
+
+def book_translations(book_id) -> dict:
+    """这本书已有的译文，{(页码, 段序号): 中文}。"""
+    with Session() as s:
+        rows = s.execute(select(BookTranslation.page_no, BookTranslation.para_no, BookTranslation.zh)
+                         .where(BookTranslation.book_id == book_id)).all()
+        return {(r[0], r[1]): r[2] for r in rows}
+
+
+def save_book_translations(book_id, items, created_at) -> None:
+    """保存一批译文，items 是 [(页码, 段序号, 中文), ...]；同一段已有译文时覆盖。"""
+    with Session() as s, s.begin():
+        keys = [(page_no, para_no) for page_no, para_no, _ in items]
+        s.execute(delete(BookTranslation).where(
+            BookTranslation.book_id == book_id, tuple_(BookTranslation.page_no, BookTranslation.para_no).in_(keys)))
+        for page_no, para_no, zh in items:
+            s.add(BookTranslation(book_id=book_id, page_no=page_no, para_no=para_no, zh=zh, created_at=created_at))
+
+
+def delete_book_translations(book_id, keys) -> None:
+    """删除几段的译文，keys 是 [(页码, 段序号), ...]。"""
+    with Session() as s, s.begin():
+        s.execute(delete(BookTranslation).where(
+            BookTranslation.book_id == book_id, tuple_(BookTranslation.page_no, BookTranslation.para_no).in_(keys)))
 
 
 def book_page_text(book_id, page_no) -> str | None:
@@ -713,6 +761,7 @@ def delete_book(user_id, book_id) -> str | None:
                                                BookHighlight.kind != "excerpt"))
         s.execute(delete(BookChapter).where(BookChapter.book_id == book_id))
         s.execute(delete(BookPage).where(BookPage.book_id == book_id))
+        s.execute(delete(BookTranslation).where(BookTranslation.book_id == book_id))
         s.delete(book)
         return book.file_path
 

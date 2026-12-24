@@ -725,11 +725,12 @@ async function fetchMyBooks() {
   return mustBackend(async function () { return (await request("/api/mybooks")).books || []; });
 }
 
-// POST /api/mybooks（请求体是文件内容）→ 书的信息；被拒绝时 message 是原因，不保存文件
-async function uploadBook(file) {
+// POST /api/mybooks?layout=（请求体是文件内容）→ 书的信息；被拒绝时 message 是原因，不保存文件
+// layout 是这本书的样式：original 原文、bilingual 对照；不传按原文
+async function uploadBook(file, layout) {
   if (DATA_SOURCE === "demo") return { code: 1, message: "演示模式不支持上传" };
   try {
-    var res = await fetch("/api/mybooks", {
+    var res = await fetch("/api/mybooks" + (layout ? "?layout=" + encodeURIComponent(layout) : ""), {
       method: "POST",
       headers: { "Content-Type": "application/pdf", "X-Filename": encodeURIComponent(file.name) },
       body: file,
@@ -748,6 +749,14 @@ async function fetchBookPages(id, from, to) {
   return mustBackend(function () { return request("/api/mybooks/" + id + "/pages?from=" + from + "&to=" + to); });
 }
 async function deleteMyBook(id) { return mustBackend(function () { return request("/api/mybooks/" + id, { method: "DELETE" }); }); }
+// PATCH /api/mybooks/{id}/layout → 书的最新信息
+async function setBookLayout(id, layout) {
+  return mustBackend(function () {
+    return request("/api/mybooks/" + id + "/layout", {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ layout: layout }),
+    });
+  });
+}
 // mark: { kind: highlight, page_no, start, end, color, note, text }
 async function addBookMark(id, mark) { return mustBackend(function () { return post("/api/mybooks/" + id + "/marks", mark); }); }
 // patch: { color?, note? }，没传的项保持不变
@@ -769,6 +778,24 @@ async function saveBookPosition(id, pageNo) {
 async function fetchBookWords(id) {
   return mustBackend(async function () { return (await request("/api/mybooks/" + id + "/words")).words || []; });
 }
+// ---------- 整本书翻译：开始后后台进行，每隔几秒查一次进度 ----------
+// GET /api/mybooks/{id}/translate → { status, done, total, error }
+async function fetchTranslation(id) {
+  return mustBackend(function () { return request("/api/mybooks/" + id + "/translate"); });
+}
+// POST → 同上；这本书正在翻译时只返回进度。另一本书正在翻译时 message 是它的提示
+async function startTranslation(id) {
+  if (DATA_SOURCE === "demo") return { code: 1, message: "演示模式不支持这项操作" };
+  try {
+    return { code: 0, data: await post("/api/mybooks/" + id + "/translate") };
+  } catch (err) {
+    var status = err && err.status;
+    return { code: -1, message: status === 409 ? "另一本书正在翻译，等它翻译完或停止后再开始"
+      : status === 503 ? "没有配置模型密钥，暂时不能翻译" : BACKEND_DOWN };
+  }
+}
+// POST /stop → 同上；做完当前这一批后停下
+async function stopTranslation(id) { return mustBackend(function () { return post("/api/mybooks/" + id + "/translate/stop"); }); }
 // ---------- 收藏夹：把读书时选中的单词、词组、句子分类收藏 ----------
 // GET /api/collections → { collections: [{ id, name, is_default, item_count }] }
 async function fetchCollections() {
@@ -814,11 +841,15 @@ Object.assign(window.API, {
   fetchMyBook,
   fetchBookPages,
   deleteMyBook,
+  setBookLayout,
   addBookMark,
   updateBookMark,
   deleteBookMark,
   saveBookPosition,
   fetchBookWords,
+  fetchTranslation,
+  startTranslation,
+  stopTranslation,
   addWordToStudy,
 });
 

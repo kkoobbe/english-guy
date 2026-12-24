@@ -26,7 +26,7 @@
 ├── requirements.txt            Python 依赖
 ├── app/
 │   ├── english_buddy.py       应用：算法、推荐、出题、导入、PDF 解析和命令行入口（不写 SQL，不含 HTTP）
-│   ├── api.py                 接口层（FastAPI）：四十一个 /api/ 路由，并提供 prototype/ 页面
+│   ├── api.py                 接口层（FastAPI）：四十六个 /api/ 路由，并提供 prototype/ 页面
 │   ├── db/                    数据库层：表结构、连接配置、全部查询和写入
 │   ├── tests/                 pytest 接口测试
 │   └── README.md              原型的运行说明
@@ -64,6 +64,9 @@ cd app && python3 english_buddy.py ingest ../data/exam-vocabulary.csv [版本说
 # 导入知识图谱用的词根词缀关系（两个文件都不进仓库；第一步需要联网）
 cd app && python3 english_buddy.py fetch-roots ../data/wiktionary-roots.json
 cd app && python3 english_buddy.py ingest-roots ../data/eng.derivational.v1.tsv ../data/wiktionary-roots.json
+
+# 给已经上传的书补上段落类型（标题、图注、小字）和图的截图（页面文字不变，可重复执行）
+cd app && python3 english_buddy.py relayout <书号>
 
 # 运行接口测试（使用临时数据库，不碰 app/english_buddy.db）
 cd app && python3 -m pytest
