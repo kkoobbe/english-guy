@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -261,6 +261,10 @@ class PositionIn(BaseModel):
     page_no: int
 
 
+class LayoutIn(BaseModel):
+    layout: str                          # original 原文样式、bilingual 对照样式
+
+
 class StudyWordIn(BaseModel):
     word: str
     book_id: int | None = None
@@ -290,15 +294,18 @@ def get_mybooks():
 
 @app.post("/api/mybooks")
 async def post_mybook(request: Request):
-    """上传一本 PDF：请求体是文件内容，书名放在 X-Filename 请求头里（已做 URL 编码）。"""
+    """上传一本 PDF：请求体是文件内容，书名放在 X-Filename 请求头里（已做 URL 编码）；
+    样式放在地址里（layout=original 或 bilingual），不传按原文样式。"""
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > buddy.MAX_BOOK_BYTES:
         raise HTTPException(status_code=400, detail="文件超过 50 MB")
     filename = urllib.parse.unquote(request.headers.get("x-filename", ""))
     try:
-        book = buddy.upload_book(filename, await request.body())
+        book = buddy.upload_book(filename, await request.body(), request.query_params.get("layout"))
     except buddy.BookError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad request")
     return book
 
 
@@ -372,10 +379,51 @@ def get_mybook(book_id: int):
 
 @app.get("/api/mybooks/{book_id}/pages")
 def get_mybook_pages(book_id: int, frm: int = Query(1, alias="from"), to: int = 1):
+    """起始页码之间的页面，每页带 trans：和段落顺序相同的译文数组，没有译文的段落是空值。"""
     pages = buddy.get_book_pages(book_id, frm, to)
     if pages is None:
         raise HTTPException(status_code=404, detail="not found")
     return {"pages": pages}
+
+
+@app.post("/api/mybooks/{book_id}/translate")
+def post_mybook_translate(book_id: int):
+    """开始翻译（在后台进行）并返回进度；这本书正在翻译时只返回进度。书不存在 404，没有配置模型密钥 503，另一本书正在翻译 409。"""
+    try:
+        return buddy.start_translation(book_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+    except buddy.BookError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except llm.ModelError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/mybooks/{book_id}/translate/stop")
+def post_mybook_translate_stop(book_id: int):
+    """请求停止翻译：做完当前这一批后停下。书不存在 404。"""
+    try:
+        return buddy.stop_translation(book_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+
+
+@app.get("/api/mybooks/{book_id}/translate")
+def get_mybook_translate(book_id: int):
+    """翻译进度 {status, done, total, error}；书不存在 404。"""
+    try:
+        return buddy.translation_status(book_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="not found")
+
+
+@app.get("/api/mybooks/{book_id}/figures/{name}")
+def get_mybook_figure(book_id: int, name: str):
+    """一张图（或表格）的截图，文件名是「页码-序号.png」；书或图片不存在返回 404。"""
+    path = buddy.figure_path(book_id, name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.delete("/api/mybooks/{book_id}")
@@ -383,6 +431,18 @@ def delete_mybook(book_id: int):
     if not buddy.delete_my_book(book_id):
         raise HTTPException(status_code=404, detail="not found")
     return {"ok": True}
+
+
+@app.patch("/api/mybooks/{book_id}/layout")
+def patch_mybook_layout(book_id: int, body: LayoutIn):
+    """修改一本书的样式；取值不对返回 400，书不存在返回 404。"""
+    try:
+        book = buddy.set_book_layout(book_id, body.layout)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad request")
+    if book is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return book
 
 
 @app.post("/api/mybooks/{book_id}/marks")

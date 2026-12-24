@@ -148,10 +148,15 @@ python english_buddy.py ingest-roots ../data/eng.derivational.v1.tsv ../data/wik
 | POST | `/api/fetch` | 后台抓 RSS（异步，不阻塞） |
 | GET | `/api/fetch/status` | 抓取进度 |
 | GET | `/api/mybooks` | 我上传的书（状态 `parsing` / `ready` / `failed`、解析进度、收藏句数、生词数） |
-| POST | `/api/mybooks` | 上传 PDF：请求体是文件内容，文件名放在请求头 `X-Filename`（URL 编码）；不支持的书返回 400 和原因，不保存文件 |
-| GET | `/api/mybooks/{id}` | 书的信息、目录、标注和阅读位置 |
-| GET | `/api/mybooks/{id}/pages?from=&to=` | 起始页码之间的页面文字，一次最多 300 页 |
-| DELETE | `/api/mybooks/{id}` | 删除书、文件、目录、页面、高亮和生词清单；收藏夹里的内容保留（出处显示「原书已删除」） |
+| POST | `/api/mybooks?layout=<样式>` | 上传 PDF：请求体是文件内容，文件名放在请求头 `X-Filename`（URL 编码）；`layout` 是书的样式（`original` 原文、`bilingual` 对照），不传按原文。不支持的书或样式取值不对时返回 400，不保存文件 |
+| GET | `/api/mybooks/{id}` | 书的信息（含样式 `layout`）、目录、标注和阅读位置 |
+| PATCH | `/api/mybooks/{id}/layout` | `{layout: "original" 或 "bilingual"}` 修改一本书的样式，返回书的最新信息；取值不对返回 400 |
+| GET | `/api/mybooks/{id}/pages?from=&to=` | 起始页码之间的页面，一次最多 300 页；每页有 `text`（段落用空行分隔）、`blocks`（段落类型 `types`、图的位置 `figures`；没有重新排版过的书为 `null`）和 `trans`（与段落顺序相同的译文数组，没有译文的段落是 `null`） |
+| POST | `/api/mybooks/{id}/translate` | 开始翻译：在后台逐批调用模型，每批做完立即保存；返回 `{status, done, total, error}`。这本书已经在翻译时只返回进度，不重复开始；书不存在 404，没有配置模型密钥 503（不开始），另一本书正在翻译 409 |
+| POST | `/api/mybooks/{id}/translate/stop` | 请求停止翻译：做完当前这一批后停下，已翻好的段落保留；书不存在 404 |
+| GET | `/api/mybooks/{id}/translate` | 翻译进度 `{status, done, total, error}`：`status` 是 `none`（没有开始）、`translating`、`stopped`、`done`、`error` 之一，`done` 和 `total` 是已翻译和要翻译的段数（被分页切断的后半段单独算一段，翻译时把前半段作为上下文） |
+| GET | `/api/mybooks/{id}/figures/{页码-序号.png}` | 一页里图或表格的截图，`image/png`，浏览器缓存一天；文件名不合法、书或文件不存在返回 404 |
+| DELETE | `/api/mybooks/{id}` | 删除书、文件、目录、页面、译文、高亮和生词清单；收藏夹里的内容保留（出处显示「原书已删除」） |
 | POST | `/api/mybooks/{id}/marks` | `{kind: highlight, page_no, start, end, color, note, text}` 新增高亮；位置是这一页文字里的字符下标。收藏句子请走 `/api/collections/{id}/items` |
 | PATCH | `/api/mybooks/{id}/marks/{mark_id}` | `{color?, note?}` 修改颜色或笔记 |
 | DELETE | `/api/mybooks/{id}/marks/{mark_id}` | 删除一条标注；收藏句子的虚线标注被删除时，收藏夹里对应的内容一起删除 |
@@ -169,7 +174,9 @@ python english_buddy.py ingest-roots ../data/eng.derivational.v1.tsv ../data/wik
 | GET | `/api/vocab/graph` | 知识图谱用的全部单词：`books`（词书列表）和 `words`。每个词有 `id`、`head`、`meaning`、`books`（所属词书的编号列表，不属于任何词书时为 `["other"]`）和 `learned`（学过或正在学） |
 | GET | `/api/vocab/relations?word_id=<词号>` | 一个词的词根词缀关系：`word`（词号和拼写）、`info`（这个词自己的派生、前缀、后缀、词源词根）、`links`（和它相连的词库里的词，分 `derive` 派生、`prefix` 同前缀、`root` 同词源词根三组，每条含 `id`、`head`、`via` 依据、`learned`）、`more`（每种类型还有多少个没有列出）。每种类型最多返回 30 条，按对方拼写排序；后缀只在 `info` 里列出，不连线。词号不存在时返回 404 |
 
-读书功能的文件保存在仓库的 `data/books/` 下，数据库只存文件名。上传时立即检查：不是 PDF、超过 50 MB、设有打开密码、没有文字层（扫描版）的文件都会被拒绝；解析在后台线程里进行，一本 246 页的书大约需要十几秒。
+读书功能的文件保存在仓库的 `data/books/` 下，数据库只存文件名。上传时立即检查：不是 PDF、超过 50 MB、设有打开密码、没有文字层（扫描版）的文件都会被拒绝；解析在后台线程里进行，一本 246 页的书大约需要十几秒。解析时会同时判断每一段的类型（正文、居中标题、图注、小字、图里的字），并把图和表格所在的区域按 200 dpi 截成图片，存在 `data/books/<书号>/<页码>-<序号>.png`，文件信息（页码、序号、插在第几段之前、宽高）以 JSON 存在 `book_page.blocks` 里。旧的书可以执行 `python3 english_buddy.py relayout <书号>` 补上这些信息：重新解析后逐页核对文字和原来完全一致才写入，不一致就不保存并列出页码。
+
+整本书翻译的译文保存在 `book_translation` 表里（`book_id`、`page_no`、`para_no`、`zh`、`created_at`），按书、按页、按段落保存，页面原有的英文不变。翻译只在读书页点「翻译这本书」后开始，不自动进行，也不限时段：后台线程按顺序分批调用模型（每批最多约 1200 个英文词、不跨章节），要求模型返回与段落数相同的 JSON 数组，不合格时重试一次，仍不合格就停下并把状态记为出错；每批结果立即写库，所以停止、出错或服务重启后，再点一次就从没有译文的段落继续。「正在翻译」这个状态只记在服务内存里，服务重启后重新点按钮即可；进度从数据库里数出来。实际翻译第 2 本书（2256 段）大约用了半小时，中途遇到过一次模型调用失败：状态变为出错，已翻好的 461 段保留，重新点一次就接着翻完。
 
 文章源在 `FEEDS` 里（BBC Business / Technology / Science、Guardian、Ars Technica、ScienceDaily），**只抓标题+正文，不存图片**。
 

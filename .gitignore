@@ -11,6 +11,9 @@ app/*.db
 # 完整 ECDICT 原文件不进仓库（约 66MB，且大部分行没有考试标签）
 /data/*
 !/data/exam-vocabulary.csv
+# 上传的 PDF 书只保存在使用者自己的电脑上，不进仓库
+data/books/
+PDF书籍/
 
 # 依赖
 node_modules/

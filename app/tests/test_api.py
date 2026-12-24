@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -613,6 +614,89 @@ def test_upload_rejects_unsupported_files(book_dir):
     assert not os.path.exists(book_dir) or os.listdir(book_dir) == []
 
 
+def test_book_layout_on_upload_and_change(book_dir):
+    data = _make_pdf([[("Hello reading world", 20)], [("Second page text", 20)]])
+    default = _upload(data, name="A.pdf")
+    assert default["layout"] == "original"                                      # 不传按原文样式
+    bilingual = client.post("/api/mybooks?layout=bilingual", content=data,
+                            headers={"Content-Type": "application/pdf", "X-Filename": "B.pdf"})
+    assert bilingual.status_code == 200 and bilingual.json()["layout"] == "bilingual"
+    _wait_parsed(bilingual.json()["id"])
+    assert [b["layout"] for b in client.get("/api/mybooks").json()["books"]] == ["bilingual", "original"]
+
+    bid = default["id"]
+    # 改为对照样式后，书里的高亮和阅读位置都还在
+    _wait_parsed(bid)
+    page = client.get(f"/api/mybooks/{bid}/pages?from=1&to=1").json()["pages"][0]["text"]
+    client.post(f"/api/mybooks/{bid}/marks", json={
+        "page_no": 1, "start": 0, "end": 5, "color": "yellow", "note": "", "text": page[:5]})
+    client.put(f"/api/mybooks/{bid}/position", json={"page_no": 2})
+    changed = client.patch(f"/api/mybooks/{bid}/layout", json={"layout": "bilingual"})
+    assert changed.status_code == 200 and changed.json()["layout"] == "bilingual"
+    book = client.get(f"/api/mybooks/{bid}").json()
+    assert book["layout"] == "bilingual" and book["position_page"] == 2 and len(book["marks"]) == 1
+
+    assert client.patch(f"/api/mybooks/{bid}/layout", json={"layout": "fancy"}).status_code == 400
+    assert client.get(f"/api/mybooks/{bid}").json()["layout"] == "bilingual"      # 取值不对时样式不变
+    assert client.post("/api/mybooks?layout=fancy", content=data).status_code == 400
+    assert client.patch("/api/mybooks/999999/layout", json={"layout": "bilingual"}).status_code == 404
+
+
+def _row(text, top, size=14.4, font="Regular", x1=500, x0=72):
+    return {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 12,
+            "chars": [{"text": "a", "size": size, "fontname": font, "x0": x0, "x1": x1} for _ in text]}
+
+
+def test_page_layout_types_and_figures():
+    # x1=300 的行比整行短，是段落的最后一行，下一行另起一段；x0=100 的行有缩进，也是新的一段
+    rows = [_row("Body text that goes on for a while and ends here.", 100, x1=300),
+            _row("WHY SMALL HABITS MAKE A BIG DIFFERENCE", 140, font="Bold", x1=300),
+            _row("Body text under the heading.", 180, x1=300),
+            _row("Problem phase", 250, size=5.8), _row("1. Cue: You wake up.", 262, size=5.8, x0=100, x1=300),
+            _row("Body text after the table.", 320, x1=300),
+            _row("FIGURE 9: Before a habit is learned (A)", 400, size=5.8),
+            _row("after a cue is recognized.", 412, size=5.8, x1=300),
+            _row("Notes and index pages look like this.", 440, size=5.8)]
+    rects = [{"top": 248, "bottom": 266, "x0": 286, "x1": 355}]
+    images = [{"x0": 10, "top": 20, "x1": 50, "bottom": 60},             # 很小的标志
+              {"x0": 72, "top": 20, "x1": 500, "bottom": 90},            # 很扁的装饰横条
+              {"x0": 100, "top": 500, "x1": 480, "bottom": 640}]         # 真正的图
+    item = english_buddy._page_layout(1, rows, 14.4, images, rects, 612, 792)
+    assert item["blocks"]["types"] == ["body", "heading", "body", "figure", "figure", "body", "caption", "small"]
+    assert [f["file"] for f in item["blocks"]["figures"]] == ["1-1.png", "1-2.png"]
+    assert [f["before"] for f in item["blocks"]["figures"]] == [5, 8]     # 表格在正文之前，图在最后
+    # 段落的划分和文字与 clean_lines 完全相同
+    assert item["text"] == english_buddy.clean_lines(rows)
+    assert english_buddy._para_kind("Habits + Deliberate Practice = Mastery", 14.4, 0, 14.4) == "heading"
+    assert english_buddy._para_kind("Twenty-six degrees.", 14.4, 0, 14.4) == ""
+    assert english_buddy._para_kind("CHAPTER 2", 5.8, 1, 14.4) == ""      # 小字不当标题
+
+
+def test_relayout_keeps_text_and_blocks_on_mismatch(book_dir, monkeypatch):
+    book = _wait_parsed(_upload(_make_pdf([[("Hello reading world", 20)], [("Second page text", 20)]]))["id"])
+    bid = book["id"]
+    before = client.get(f"/api/mybooks/{bid}/pages?from=1&to=2").json()["pages"]
+    assert before[0]["blocks"] == {"types": ["body"], "figures": []}
+    client.post(f"/api/mybooks/{bid}/marks", json={
+        "page_no": 1, "start": 0, "end": 5, "color": "yellow", "note": "", "text": before[0]["text"][:5]})
+    result = english_buddy.relayout_book(bid)
+    assert result == {"ok": True, "pages": [], "figures": 0}
+    assert client.get(f"/api/mybooks/{bid}/pages?from=1&to=2").json()["pages"] == before
+    # 重新解析后文字对不上时不保存
+    changed = {"page_no": 1, "text": "Something else", "blocks": {"types": ["body"], "figures": []}}
+    monkeypatch.setattr(english_buddy, "parse_pdf",
+                        lambda path, progress=None: {"pages": [changed], "page_count": 2})
+    assert english_buddy.relayout_book(bid) == {"ok": False, "pages": [1, 2], "figures": 0}
+    assert client.get(f"/api/mybooks/{bid}/pages?from=1&to=2").json()["pages"] == before
+    assert len(client.get(f"/api/mybooks/{bid}").json()["marks"]) == 1
+    with pytest.raises(LookupError):
+        english_buddy.relayout_book(999999)
+    # 图片文件：文件名不对、书不存在或文件不存在都是 404
+    assert client.get(f"/api/mybooks/{bid}/figures/1-1.png").status_code == 404
+    assert client.get(f"/api/mybooks/{bid}/figures/x.png").status_code == 404
+    assert client.get("/api/mybooks/999999/figures/1-1.png").status_code == 404
+
+
 def test_marks_position_and_delete_keeps_excerpts(book_dir):
     data = _make_pdf([[("Hello reading world", 20), ("Second line here", 20)]])
     book = _wait_parsed(_upload(data)["id"])
@@ -645,6 +729,129 @@ def test_marks_position_and_delete_keeps_excerpts(book_dir):
     assert client.get("/api/excerpts").status_code == 404                  # 收藏的句子列表接口已换成收藏夹
     kept = next(m for m in db.book_marks(1, bid) if m["id"] == excerpt["id"])
     assert (kept["book_title"], kept["text"]) == (title, "world")
+
+
+# ---------- 整本书翻译 ----------
+def _until(condition, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = condition()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+class _FakeModel:
+    """假的批量翻译：记下每一批收到的段落；gate 设置后第一批要等到它放行；bad_calls 里的几次调用返回不合格的内容。"""
+
+    def __init__(self, bad_calls=()):
+        self.calls, self.contexts, self.gate, self.bad_calls = [], [], None, set(bad_calls)
+
+    def __call__(self, paras):
+        self.calls.append([text for _, text, _ in paras])
+        self.contexts.append([context for _, _, context in paras])
+        if self.gate:
+            self.gate.wait(15)
+        if len(self.calls) - 1 in self.bad_calls:
+            raise llm.ModelError("bad output")
+        return ["译：" + text for _, text, _ in paras]
+
+
+def _translate_book(book_dir):
+    """一本两章三页的书：第 1 页末尾的段落接到第 2 页开头；第 2 页有一张图。"""
+    bid = _wait_parsed(_upload(_make_pdf([[("Hello reading world", 20)], [("Second page text", 20)]]))["id"])["id"]
+    pages = [
+        {"page_no": 1, "text": "Chapter One\n\nThe story starts here and", "blocks": {"types": ["title", "body"], "figures": []}},
+        {"page_no": 2, "text": "goes on after the page break. Second para.\n\nFigure text",
+         "blocks": {"types": ["body", "figure"], "figures": [{"file": "2-1.png", "before": 1, "w": 10, "h": 10}]}},
+        {"page_no": 3, "text": "Chapter Two\n\nLast words.", "blocks": {"types": ["title", "body"], "figures": []}},
+    ]
+    for p in pages:
+        p["blocks"] = json.dumps(p["blocks"])
+    db.finish_book_parse(bid, [{"title": "One", "level": 1, "start_page": 1}, {"title": "Two", "level": 1, "start_page": 3}], pages, 3)
+    return bid
+
+
+def _translate_status(bid):
+    return client.get(f"/api/mybooks/{bid}/translate").json()
+
+
+def test_llm_translate_batch_validates_output(monkeypatch):
+    def answer(content):
+        class Res:
+            status_code = 200
+
+            def json(self):
+                return {"choices": [{"message": {"content": content}}]}
+        monkeypatch.setattr(llm.requests, "post", lambda *a, **k: Res())
+
+    answer('```json\n["甲", "乙"]\n```')
+    assert llm.translate_batch([(1, "a", ""), (2, "b", "c")]) == ["甲", "乙"]
+    for bad in ('["甲"]', '["甲", 1]', '["甲", " "]', '{"a": 1}', "not json"):
+        answer(bad)
+        with pytest.raises(llm.ModelError, match="bad output"):
+            llm.translate_batch([(1, "a", ""), (2, "b", "")])
+
+
+def test_translate_needs_key_and_existing_book(book_dir, monkeypatch):
+    bid = _translate_book(book_dir)
+    monkeypatch.setattr(llm, "api_key", lambda: "")
+    assert client.post(f"/api/mybooks/{bid}/translate").status_code == 503    # 没有配置模型密钥：不开始
+    assert _translate_status(bid) == {"status": "none", "done": 0, "total": 5, "error": ""}
+    for path in ("translate", "translate/stop"):
+        assert client.post(f"/api/mybooks/999999/{path}").status_code == 404
+    assert client.get("/api/mybooks/999999/translate").status_code == 404
+
+
+def test_translate_start_stop_resume_and_delete(book_dir, monkeypatch):
+    bid = _translate_book(book_dir)
+    fake = _FakeModel()
+    monkeypatch.setattr(llm, "translate_batch", fake)
+    monkeypatch.setattr(llm, "api_key", lambda: "test-key")
+    assert _translate_status(bid)["total"] == 5                       # 跨页的两段各算一项，图里的字不翻
+    fake.gate = threading.Event()
+    assert client.post(f"/api/mybooks/{bid}/translate").json()["status"] == "translating"
+    _until(lambda: fake.calls)
+    again = client.post(f"/api/mybooks/{bid}/translate").json()
+    assert again == {"status": "translating", "done": 0, "total": 5, "error": ""}   # 重复点击不产生第二个任务
+    assert client.post(f"/api/mybooks/{bid}/translate/stop").status_code == 200
+    fake.gate.set()
+    stopped = _until(lambda: (s := _translate_status(bid))["status"] == "stopped" and s)
+    assert stopped["done"] == 3 and len(fake.calls) == 1                # 做完当前这一批就停
+    pages = client.get(f"/api/mybooks/{bid}/pages?from=1&to=3").json()["pages"]
+    assert pages[0]["trans"] == ["译：Chapter One", "译：The story starts here and"]
+    assert pages[1]["trans"] == ["译：goes on after the page break. Second para.", None]   # 后半段有自己的译文，图不翻
+    assert pages[2]["trans"] == [None, None]
+    assert pages[0]["text"] == "Chapter One\n\nThe story starts here and"
+    # 再开始：从没有译文的地方继续，已有译文的不再翻译
+    fake.gate = None
+    client.post(f"/api/mybooks/{bid}/translate")
+    final = _until(lambda: _translate_status(bid)["status"] == "done" and _translate_status(bid))
+    assert final == {"status": "done", "done": 5, "total": 5, "error": ""}
+    assert fake.calls == [["Chapter One", "The story starts here and", "goes on after the page break. Second para."],
+                           ["Chapter Two", "Last words."]]                 # 分批不跨章节
+    assert fake.contexts[0] == ["", "", "The story starts here and"]    # 后半段带着前半段作为上下文
+    pages = client.get(f"/api/mybooks/{bid}/pages?from=1&to=3").json()["pages"]
+    assert pages[2]["trans"] == ["译：Chapter Two", "译：Last words."]
+    client.post(f"/api/mybooks/{bid}/translate")                        # 译文完整后再点：不调用模型
+    _until(lambda: _translate_status(bid)["status"] == "done")
+    assert len(fake.calls) == 2
+    client.delete(f"/api/mybooks/{bid}")
+    assert db.book_translations(bid) == {}                             # 删除书时译文一起删除
+    assert client.get(f"/api/mybooks/{bid}/translate").status_code == 404
+
+
+def test_translate_stops_with_error_and_keeps_finished_batches(book_dir, monkeypatch):
+    bid = _translate_book(book_dir)
+    fake = _FakeModel(bad_calls={1, 2})
+    monkeypatch.setattr(llm, "translate_batch", fake)
+    monkeypatch.setattr(llm, "api_key", lambda: "test-key")
+    monkeypatch.setattr(english_buddy, "TRANSLATE_RETRY_WAIT", 0)
+    client.post(f"/api/mybooks/{bid}/translate")
+    failed = _until(lambda: _translate_status(bid)["status"] == "error" and _translate_status(bid))
+    assert failed["done"] == 3 and failed["total"] == 5 and failed["error"]
+    assert len(fake.calls) == 3                                         # 第二批重试一次后停下
 
 
 # ---------- 收藏夹 ----------

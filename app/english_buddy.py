@@ -13,6 +13,7 @@ English Buddy —— 英语学习产品 Baseline（无 AI 依赖）
   python3 english_buddy.py                 # 启动，浏览器打开 http://127.0.0.1:8777（原型页面 + /api 接口）
   python3 english_buddy.py ingest ecdict.csv [版本说明]   # 导入 ECDICT 的考试词
   python3 english_buddy.py fetch           # 只抓一次文章（RSS）
+  python3 english_buddy.py relayout <书号>  # 给已上传的书补上段落类型和图（页面文字不变）
   python3 english_buddy.py fetch-roots ../data/wiktionary-roots.json        # 抓取 Wiktionary 的构词分类（需要联网）
   python3 english_buddy.py ingest-roots <morphynet.tsv> <wiktionary.json>   # 导入词根词缀关系
 
@@ -27,6 +28,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
 import threading
 import time
@@ -1076,6 +1078,7 @@ BOOK_DIR = os.path.join(ROOT, "data", "books")                      # 上传的 
 MAX_BOOK_BYTES = 50 * 1024 * 1024                                   # 最大 50 MB
 BOOK_COLORS = ("yellow", "green", "blue", "red")
 MARK_KINDS = ("highlight", "excerpt")
+BOOK_LAYOUTS = ("original", "bilingual")            # 原文样式、对照样式
 MAX_MARK_TEXT = 2000
 MAX_SENTENCE = 500
 MAX_PAGE_RANGE = 300
@@ -1126,19 +1129,13 @@ def _merge_small_caps(rows, body) -> None:
         break
 
 
-def clean_lines(lines) -> str:
-    """把一页的文字行合并成段落，段落之间用空行分隔（设计 D3）。
-
-    lines 是 pdfplumber 的 extract_text_lines() 结果，每行带 text、x0、x1、top、bottom。
-    """
+def _page_rows(lines) -> list:
+    """一页里要保留的文字行：去掉空行和只有页码的行，并把被拆开的首字母接回去。"""
     rows = [l for l in lines
             if (l.get("text") or "").strip() and _HAS_TEXT.search(l["text"])
             and not _PAGE_NO.fullmatch(l["text"].strip())]
     if not rows:
-        return ""
-
-    def tidy(l):
-        return re.sub(r"\s+", " ", l["text"]).strip()
+        return []
 
     sizes = sorted(c["size"] for l in rows for c in l.get("chars", []))
     _merge_small_caps(rows, sizes[len(sizes) // 2] if sizes else 0)
@@ -1147,8 +1144,8 @@ def clean_lines(lines) -> str:
     merged = []
     i = 0
     while i < len(rows):
-        t = tidy(rows[i])
-        nxt = tidy(rows[i + 1]) if i + 1 < len(rows) else ""
+        t = _tidy(rows[i])
+        nxt = _tidy(rows[i + 1]) if i + 1 < len(rows) else ""
         # 下一行开头的连续大写字母（如 FTER）是首字母后面的部分，恢复成小写
         caps = re.match(r"[A-Z]{2,}", nxt)
         if len(t) == 1 and t.isupper() and caps:
@@ -1157,19 +1154,32 @@ def clean_lines(lines) -> str:
             continue
         merged.append(rows[i])
         i += 1
+    return merged
 
-    # 正文左边界取最常见的起始位置（次数相同时取靠左的）；正文宽度取起始位置在这一列的行的八成分位
-    lefts = [round(l["x0"]) for l in merged]
-    best = max(lefts, key=lambda x: (lefts.count(x), -x))
-    body_x0 = best
-    widths = sorted(l["x1"] - body_x0 for l in merged if l["x0"] < body_x0 + 4)
-    body_w = widths[min(len(widths) - 1, int(len(widths) * 0.8))] if widths else 0
-    gaps = sorted(merged[k + 1]["top"] - merged[k]["bottom"] for k in range(len(merged) - 1))
+
+def _tidy(l) -> str:
+    return re.sub(r"\s+", " ", l["text"]).strip()
+
+
+def _paragraphs(rows, body_x0=None, body_w=None) -> list:
+    """把一页的文字行分成段落，返回 [[这一段的行, ...], ...]（设计 D3）。
+
+    body_x0、body_w 是这一页正文栏的左边界和宽度；不传时按这一页的行自己算。
+    """
+    if not rows:
+        return []
+    if body_x0 is None:
+        # 正文左边界取最常见的起始位置（次数相同时取靠左的）；正文宽度取起始位置在这一列的行的八成分位
+        lefts = [round(l["x0"]) for l in rows]
+        best = max(lefts, key=lambda x: (lefts.count(x), -x))
+        body_x0 = best
+        widths = sorted(l["x1"] - body_x0 for l in rows if l["x0"] < body_x0 + 4)
+        body_w = widths[min(len(widths) - 1, int(len(widths) * 0.8))] if widths else 0
+    gaps = sorted(rows[k + 1]["top"] - rows[k]["bottom"] for k in range(len(rows) - 1))
     gap = gaps[len(gaps) // 2] if gaps else 0
 
-    paras, cur, prev = [], "", None
-    for l in merged:
-        t = tidy(l)
+    paras, cur, prev = [], [], None
+    for l in rows:
         # 规则 4：缩进、上一行明显偏短、行距变大，都表示新的一段
         # （首字母那一行为了给大号首字母让位会整体上移，和下一行的间距偏大，不看行距）
         new_para = bool(cur) and (
@@ -1178,20 +1188,252 @@ def clean_lines(lines) -> str:
             or (not prev.get("drop_cap") and l["top"] - prev["bottom"] > max(gap, 0) * 1.6 + 2))
         if new_para:
             paras.append(cur)
-            cur = t
-        elif not cur:
-            cur = t
+            cur = []
+        cur.append(l)
+        prev = l
+    if cur:
+        paras.append(cur)
+    return paras
+
+
+def _para_text(rows) -> str:
+    """把一段的行连成一句话。"""
+    cur = _tidy(rows[0])
+    for l in rows[1:]:
+        t = _tidy(l)
         # 规则 3：行尾连字符且下一行以小写字母开头，是同一个词被拆开
-        elif cur.endswith("-") and t[:1].islower():
+        if cur.endswith("-") and t[:1].islower():
             cur = cur[:-1] + t
         elif cur.endswith("—"):
             cur = cur + t
         else:
             cur = cur + " " + t
-        prev = l
-    if cur:
-        paras.append(cur)
-    return "\n\n".join(paras)
+    return cur
+
+
+def clean_lines(lines) -> str:
+    """把一页的文字行合并成段落，段落之间用空行分隔（设计 D3）。
+
+    lines 是 pdfplumber 的 extract_text_lines() 结果，每行带 text、x0、x1、top、bottom。
+    """
+    return "\n\n".join(_para_text(p) for p in _paragraphs(_page_rows(lines)))
+
+
+# ---------- 排版：每一段的类型（正文、标题、图注、小字、图里的字）和图所在的位置 ----------
+_CAPTION_RE = re.compile(r"^(figure|fig\.|table|chart)\s*\d", re.I)
+BLOCK_TYPES = ("body", "title", "heading", "caption", "small", "figure")
+FIGURE_RESOLUTION = 200                    # 截图每英寸的点数
+_FIGURE_NAME = re.compile(r"\d{1,7}-\d{1,3}\.png")
+
+
+def _row_size(l) -> float:
+    cs = l.get("chars") or []
+    return sum(c["size"] for c in cs) / len(cs) if cs else 0.0
+
+
+def _row_bold(l) -> float:
+    """这一行里加粗字符所占的比例。"""
+    cs = l.get("chars") or []
+    return sum(1 for c in cs if "bold" in (c.get("fontname") or "").lower()) / len(cs) if cs else 0.0
+
+
+def _para_kind(text, size, bold, body) -> str:
+    """按字号、粗细、大小写判断一段是不是标题或图注；都不是时返回空字符串。"""
+    t = text.strip()
+    if not t or len(t) > 120 or size <= body * 0.8:
+        return ""                                              # 小字不当标题（注释、目录、索引）
+    if size >= body * 1.25:
+        return "title"
+    # 以句号、逗号等收尾的是句子，不是标题（问号、叹号可以）
+    if t.rstrip("\"'”’)]")[-1:] in ".,;:":
+        return ""
+    letters = [c for c in t if c.isalpha()]
+    if not letters:
+        return ""
+    words = t.split()
+    if bold >= 0.8 and len(words) <= 12 and t[0].isalpha():
+        return "heading"
+    if size >= body * 0.85:
+        if t[0].isalpha() and not any(c.islower() for c in t) and (len(words) >= 2 or len(t) >= 8):
+            return "heading"                              # 全部大写
+        words = [w for w in words if w[:1].isalpha()]
+        if 2 <= len(words) <= 8 and t[0].isupper() and sum(w[0].isupper() for w in words) >= len(words) * 0.8:
+            return "heading"                              # 每个词的首字母大写
+    return ""
+
+
+def _label_like(l, body) -> bool:
+    """图旁边的说明字：小字、加粗或全部大写的短行，并且不是图注。"""
+    if _CAPTION_RE.match(_tidy(l)):
+        return False
+    t = _tidy(l)
+    return _row_size(l) <= body * 0.8 or _row_bold(l) >= 0.8 or (len(t) <= 60 and t and not any(c.islower() for c in t))
+
+
+def _figure_regions(rows, body, body_x0, body_w, images, rects, page_w, page_h) -> list:
+    """找出这一页的图和表格所在的区域，每一项是 [左, 上, 右, 下]。"""
+    regions = []
+    for im in images:
+        w, h = im["x1"] - im["x0"], im["bottom"] - im["top"]
+        # 很小的、很扁的是标志和装饰；盖住整页的是底纹。这些都不截
+        if w < body_w * 0.45 or h < w * 0.3 or (w > page_w * 0.8 and h > page_h * 0.8):
+            continue
+        regions.append([min(body_x0, im["x0"]), im["top"], max(body_x0 + body_w, im["x1"]), im["bottom"]])
+    # 表格：连续的小字行。整页都是小字的（注释、索引）不算；有底色块压着的，或者这一页以正文为主时才算
+    sizes = [_row_size(l) for l in rows]
+    small = [0 < s <= body * 0.8 for s in sizes]
+    heavy = sum(1 for s in sizes if s >= body * 0.85)
+    table_page = heavy >= len(rows) * 0.25 or bool(rects)
+    run = []
+
+    def flush():
+        if len(run) < 2 or not table_page or _CAPTION_RE.match(_tidy(run[0])):
+            return
+        top, bottom = run[0]["top"], run[-1]["bottom"]
+        left, right = body_x0, body_x0 + body_w
+        for r in rects:
+            if r["top"] < bottom and r["bottom"] > top:
+                top, bottom, left, right = min(top, r["top"]), max(bottom, r["bottom"]), min(left, r["x0"]), max(right, r["x1"])
+        regions.append([left, top, right, bottom])
+
+    in_caption = False
+    for k, l in enumerate(rows):
+        # 图注（从 FIGURE 9 这类行开始，到正文为止）不算表格里的字
+        # 有底色块的表格，行之间空得很大、并且这一行没有压着底色块时，分成两块
+        if not small[k]:
+            in_caption = False
+            flush()
+            run = []
+            continue
+        if _CAPTION_RE.match(_tidy(l)):
+            in_caption = True
+        if in_caption:
+            continue
+        shaded = any(r["top"] < l["bottom"] and r["bottom"] > l["top"] for r in rects)
+        if run and rects and not shaded and l["top"] - run[-1]["bottom"] > 40:
+            flush()
+            run = []
+        run.append(l)
+    flush()
+    # 图上方、下方紧挨着的说明字（图的标题、坐标名）也算图的一部分
+    for r in regions:
+        growing = True
+        while growing:
+            growing = False
+            above = [l for l in rows if l["bottom"] <= r[1] + 0.5]
+            if above and r[1] - above[-1]["bottom"] < 36 and _label_like(above[-1], body):
+                r[1], growing = above[-1]["top"], True
+            below = [l for l in rows if l["top"] >= r[3] - 0.5]
+            if below and below[0]["top"] - r[3] < 36 and _label_like(below[0], body):
+                r[3], growing = below[0]["bottom"], True
+    # 重叠的区域合成一块
+    merged = []
+    for r in sorted(regions, key=lambda r: r[1]):
+        if merged and r[1] <= merged[-1][3]:
+            m = merged[-1]
+            m[0], m[1], m[2], m[3] = min(m[0], r[0]), min(m[1], r[1]), max(m[2], r[2]), max(m[3], r[3])
+        else:
+            merged.append(r)
+    return merged
+
+
+def _page_layout(page_no, rows, body, images, rects, page_w, page_h) -> dict:
+    """一页的排版结果：{"page_no", "text", "blocks"}。
+
+    blocks 是 {"types": 每一段的类型, "figures": [{"file", "before": 插在第几段之前, "box": 区域}]}。
+    段落的划分和文字与 clean_lines 完全相同。
+    """
+    lefts = [round(l["x0"]) for l in rows]
+    if not rows:
+        return {"page_no": page_no, "text": "", "blocks": None}
+    best = max(lefts, key=lambda x: (lefts.count(x), -x))
+    widths = sorted(l["x1"] - best for l in rows if l["x0"] < best + 4)
+    body_x0 = best
+    body_w = widths[min(len(widths) - 1, int(len(widths) * 0.8))] if widths else 0
+    paras = _paragraphs(rows, body_x0, body_w)
+    regions = _figure_regions(rows, body, body_x0, body_w, images, rects, page_w, page_h)
+
+    types = []
+    for lines in paras:
+        cs = [c for l in lines for c in l.get("chars") or []]
+        size = sum(c["size"] for c in cs) / len(cs) if cs else body
+        bold = sum(1 for c in cs if "bold" in (c.get("fontname") or "").lower()) / len(cs) if cs else 0.0
+        # 图里的字已经在截图里，不再单独显示。正文字号的句子不算，哪怕它挨着图
+        label = size <= body * 0.8 or all(_label_like(l, body) for l in lines)
+        inside = all(any(r[1] <= (l["top"] + l["bottom"]) / 2 <= r[3] for r in regions) for l in lines)
+        if label and inside:
+            kind = "figure"
+        else:
+            text = _para_text(lines)
+            kind = _para_kind(text, size, bold, body) or ("small" if size <= body * 0.8 else "body")
+            if kind == "title" and len(text.strip()) < 2:
+                kind = "body"                              # 单独一个大字母（首字母没接回去），不当标题
+        # 图注被拆出的末尾碎片（以小写字母开头）跟着算图注
+        if kind == "small" and (_CAPTION_RE.match(text) or (types[-1:] == ["caption"] and text[:1].islower())):
+            kind = "caption"
+        types.append(kind)
+
+    figures = []
+    for k, r in enumerate(regions):
+        before = next((n for n, t in enumerate(types) if t != "figure" and paras[n][0]["top"] >= r[1] - 1), len(types))
+        figures.append({"file": f"{page_no}-{k + 1}.png", "before": before,
+                       "box": [max(0, r[0] - 4), max(0, r[1] - 4), min(page_w, r[2] + 4), min(page_h, r[3] + 4)]})
+    return {"page_no": page_no, "text": "\n\n".join(_para_text(p) for p in paras),
+            "blocks": {"types": types, "figures": figures}}
+
+
+def _body_size(pages) -> float:
+    """整本书正文的字号：全部页面的字符里出现最多的字号。"""
+    counts = {}
+    for rows in pages:
+        for l in rows:
+            for c in l.get("chars") or []:
+                s = round(c["size"], 1)
+                counts[s] = counts.get(s, 0) + 1
+    return max(counts, key=counts.get) if counts else 0.0
+
+
+def parse_pdf(path, progress=None) -> dict:
+    """逐页提取文字并排版，返回 {"pages": [{page_no, text, blocks}], "page_count": 总页数}。
+
+    progress(已处理页数, 总页数) 用来汇报进度；没有文字的页不保存。图在这一步只记下区域，
+    由 save_figure_files 截成图片。
+    """
+    pages, scanned = [], []
+    with pdfplumber.open(path) as pdf:
+        total = len(pdf.pages)
+        for i, page in enumerate(pdf.pages, 1):
+            rows = _page_rows(page.extract_text_lines())
+            scanned.append((i, rows, page.images, page.rects, page.width, page.height))
+            if progress is not None:
+                progress(i, total)
+    body = _body_size([s[1] for s in scanned])
+    for page_no, rows, images, rects, width, height in scanned:
+        item = _page_layout(page_no, rows, body, images, rects, width, height)
+        if item["text"]:
+            pages.append(item)
+    return {"pages": pages, "page_count": total}
+
+
+def save_figure_files(path, pages, out_dir) -> int:
+    """把每一页的图和表格所在的区域从 PDF 里截成图片，存到 out_dir。返回图片的张数。"""
+    todo = [(p["page_no"], k + 1, f) for p in pages for k, f in enumerate(p["blocks"]["figures"])]
+    if not todo:
+        return 0
+    os.makedirs(out_dir, exist_ok=True)
+    scale = FIGURE_RESOLUTION / 72
+    with pdfplumber.open(path) as pdf:
+        for page_no in sorted({t[0] for t in todo}):
+            sheet = pdf.pages[page_no - 1].to_image(resolution=FIGURE_RESOLUTION).original
+            for no, k, fig in todo:
+                if no != page_no:
+                    continue
+                left, top, right, bottom = fig["box"]
+                pic = sheet.crop((int(left * scale), int(top * scale), int(right * scale + 1), int(bottom * scale + 1)))
+                pic.save(os.path.join(out_dir, fig["file"]))
+                fig["w"], fig["h"] = pic.size
+                del fig["box"]
+    return len(todo)
 
 
 def _flatten_outline(items, reader, level=1) -> list:
@@ -1240,23 +1482,6 @@ def check_pdf(data) -> dict:
         raise BookError("这个 PDF 文件无法读取，可能已经损坏")
 
 
-def parse_pdf(path, progress=None) -> dict:
-    """逐页提取文字并清洗，返回 {"pages": [{page_no, text}], "page_count": 总页数}。
-
-    progress(已处理页数, 总页数) 用来汇报进度；没有文字的页不保存。
-    """
-    pages = []
-    with pdfplumber.open(path) as pdf:
-        total = len(pdf.pages)
-        for i, page in enumerate(pdf.pages, 1):
-            text = clean_lines(page.extract_text_lines())
-            if text:
-                pages.append({"page_no": i, "text": text})
-            if progress is not None:
-                progress(i, total)
-    return {"pages": pages, "page_count": total}
-
-
 def _bg_parse(book_id, chapters):
     """后台解析一本书：成功后保存目录和页面；失败时把原因写入书的信息。"""
     book = db.book_by_id(book_id)
@@ -1278,6 +1503,13 @@ def _bg_parse(book_id, chapters):
         return
     if not chapters:
         chapters = [{"title": "全文", "level": 1, "start_page": result["pages"][0]["page_no"]}]
+    try:
+        save_figure_files(_book_path(book["file_path"]), result["pages"], _figure_dir(book_id))
+    except Exception:
+        db.fail_book_parse(book_id, "解析失败，这本书可能已经损坏")
+        return
+    for p in result["pages"]:
+        p["blocks"] = json.dumps(p["blocks"], ensure_ascii=False)
     db.finish_book_parse(book_id, chapters, result["pages"], result["page_count"])
 
 
@@ -1286,8 +1518,22 @@ def _book_path(name) -> str:
     return os.path.join(BOOK_DIR, name)
 
 
-def upload_book(filename, data) -> dict:
+def _figure_dir(book_id) -> str:
+    """一本书的图截成图片后存放的文件夹：data/books/<书号>/。"""
+    return os.path.join(BOOK_DIR, str(book_id))
+
+
+def _check_layout(layout) -> str:
+    """样式的取值；没有传时按原文样式，取值不对时按请求不合法处理。"""
+    layout = "original" if layout is None else layout
+    if layout not in BOOK_LAYOUTS:
+        raise _bad_request()
+    return layout
+
+
+def upload_book(filename, data, layout=None) -> dict:
     """保存上传的 PDF，记一本书，并在后台开始解析。不支持的书抛出 BookError，不保存文件。"""
+    layout = _check_layout(layout)
     info = check_pdf(data)
     data = bytes(data)
     title = os.path.splitext(os.path.basename((filename or "").replace("\\", "/")))[0].strip()[:200] or "未命名"
@@ -1295,13 +1541,18 @@ def upload_book(filename, data) -> dict:
     os.makedirs(BOOK_DIR, exist_ok=True)
     with open(_book_path(name), "wb") as f:
         f.write(data)
-    book_id = db.add_book(1, title, name, _now())
+    book_id = db.add_book(1, title, name, _now(), layout)
     threading.Thread(target=_bg_parse, args=(book_id, info["chapters"]), daemon=True).start()
-    return {**db.book_by_id(book_id), "excerpt_count": 0, "word_count": 0}
+    return {**_with_layout(db.book_by_id(book_id)), "excerpt_count": 0, "word_count": 0}
+
+
+def _with_layout(book) -> dict:
+    """样式的列为空（上传时还没有这个功能）按原文样式返回。"""
+    return {**book, "layout": book.get("layout") or "original"}
 
 
 def my_books() -> list:
-    return db.list_books(1)
+    return [_with_layout(b) for b in db.list_books(1)]
 
 
 def get_my_book(book_id):
@@ -1309,8 +1560,14 @@ def get_my_book(book_id):
     book = db.book_by_id(book_id)
     if book is None:
         return None
-    return {**book, "chapters": db.book_chapters(book_id), "marks": db.book_marks(1, book_id),
+    return {**_with_layout(book), "chapters": db.book_chapters(book_id), "marks": db.book_marks(1, book_id),
             "word_count": len(db.book_words(1, book_id))}
+
+
+def set_book_layout(book_id, layout) -> dict | None:
+    """修改一本书的样式，返回书的最新信息；书不存在时返回 None。"""
+    layout = _check_layout(layout)
+    return get_my_book(book_id) if db.set_book_layout(book_id, layout) else None
 
 
 def get_book_pages(book_id, start, end) -> list | None:
@@ -1320,7 +1577,176 @@ def get_book_pages(book_id, start, end) -> list | None:
     start, end = int(start), int(end)
     if start < 1 or end < start or end - start >= MAX_PAGE_RANGE:
         raise _bad_request()
-    return db.book_pages(book_id, start, end)
+    pages = []
+    trans = db.book_translations(book_id)
+    for p in db.book_pages(book_id, start, end):
+        blocks = p.pop("blocks", None)
+        if blocks:
+            p["blocks"] = json.loads(blocks)
+        p["trans"] = [trans.get((p["page_no"], n)) for n in range(len(_split_paras(p["text"])))]
+        pages.append(p)
+    return pages
+
+
+# ---------- 整本书翻译（设计 D1–D3）：点了才开始，在后台按批进行，每批做完立即保存 ----------
+_SENTENCE_END = re.compile(r"[.!?”’):;*…]$")       # 段落到这里已经是一句完整的话，和读书页接段用的规则相同
+TRANSLATE_BATCH_WORDS = 1200                       # 一批最多这么多个英文词
+TRANSLATE_RETRY_WAIT = 2                            # 一批翻译失败后，等多久再重试（秒）
+_TRANSLATE_JOBS = {}                               # 书号 -> {"status", "stop", "error"}；任务状态只记在内存里
+_TRANSLATE_LOCK = threading.Lock()
+
+
+def _split_paras(text) -> list:
+    """把一页的文字按空行分成段落，和读书页的划分相同。"""
+    paras = text.split("\n\n")
+    return paras[:-1] if text.endswith("\n\n") else paras
+
+
+def translation_units(book_id) -> list:
+    """这本书要翻译的段落，按顺序排列。每一项是 {"page_no", "para_no", "text", "chapter", "context"}。
+
+    页面上的每一段各算一项（译文按页、按段落显示在它的右边）；被分页切断的后半段的 context 是前半段的英文；图里的文字不翻。
+    """
+    units, prev = [], None            # prev 是上一页最后一段的 (类型, 文字)；上一页没有排版信息时为 None
+    starts = [c["start_page"] for c in db.book_chapters(book_id)]
+    chapter = -1
+    for p in db.book_pages(book_id, 1, 10 ** 9):
+        paras = _split_paras(p["text"])
+        blocks = json.loads(p["blocks"]) if p["blocks"] else None
+        types = blocks["types"] if blocks and len(blocks["types"]) == len(paras) else None
+        while chapter + 1 < len(starts) and starts[chapter + 1] <= p["page_no"]:
+            chapter += 1
+        shown = [n for n in range(len(paras)) if types is None or types[n] != "figure"]
+        cont = bool(prev and types and shown and prev[0] == "body" and not _SENTENCE_END.search(prev[1])
+                    and types[shown[0]] == "body")
+        for n in shown:
+            # 被分页切断的后半段单独翻译，context 是前半段的英文，只用来理解上下文
+            units.append({"page_no": p["page_no"], "para_no": n, "text": paras[n], "chapter": chapter,
+                          "context": prev[1] if cont and n == shown[0] else ""})
+        prev = (types[shown[-1]], paras[shown[-1]]) if types and shown else None
+    return units
+
+
+def _translation_batches(units, done) -> list:
+    """还没有译文的段落按顺序分批：每批最多 TRANSLATE_BATCH_WORDS 个英文词，并且不跨章节。done 是已有译文的段落集合。"""
+    batches, batch, words, chapter = [], [], 0, None
+    for u in units:
+        if (u["page_no"], u["para_no"]) in done:
+            continue
+        size = len(u["text"].split())
+        if batch and (u["chapter"] != chapter or words + size > TRANSLATE_BATCH_WORDS):
+            batches.append(batch)
+            batch, words = [], 0
+        batch.append(u)
+        words += size
+        chapter = u["chapter"]
+    if batch:
+        batches.append(batch)
+    return batches
+
+
+def _translate_batch(batch):
+    """让模型翻译一批段落，返回 (中文列表, 失败原因)；重试一次仍失败时返回 (None, 原因)。"""
+    paras = [(i + 1, u["text"], u.get("context", "")) for i, u in enumerate(batch)]
+    for attempt in range(2):
+        try:
+            return llm.translate_batch(paras), ""
+        except llm.ModelError as exc:
+            reason = "模型返回的内容不完整" if str(exc) == "bad output" else "模型调用失败（" + (exc.detail or str(exc)) + "）"
+            if attempt == 0:
+                time.sleep(TRANSLATE_RETRY_WAIT)
+    return None, reason
+
+
+def _translate_book(book_id) -> None:
+    """后台任务：逐批翻译，每批结果立即保存；做完当前这一批后才响应停止。"""
+    job = _TRANSLATE_JOBS[book_id]
+    try:
+        batches = _translation_batches(translation_units(book_id), db.book_translations(book_id))
+        for batch in batches:
+            if job["stop"]:
+                break
+            zh, reason = _translate_batch(batch)
+            if zh is None:
+                job.update(status="error", error=reason)
+                return
+            db.save_book_translations(book_id, [(u["page_no"], u["para_no"], z) for u, z in zip(batch, zh)], _now())
+        job["status"] = "stopped" if job["stop"] else "done"
+    except llm.ModelError:
+        job.update(status="error", error="模型暂不可用")
+    except Exception:
+        job.update(status="error", error="翻译时出错")
+
+
+def translation_status(book_id) -> dict:
+    """翻译进度 {status, done, total, error}；书不存在时抛出 LookupError。"""
+    if db.book_by_id(book_id) is None:
+        raise LookupError("not found")
+    # 先取出状态的值再数译文：任务先保存译文再更新状态，反过来会偶尔读到「已停止」但数字还是保存之前的
+    job = _TRANSLATE_JOBS.get(book_id) or {}
+    status = job.get("status")
+    done, total = len(db.book_translations(book_id)), len(translation_units(book_id))
+    if not status:
+        status = "done" if total and done >= total else "none"
+    return {"status": status, "done": done, "total": total, "error": job.get("error", "")}
+
+
+def start_translation(book_id) -> dict:
+    """开始翻译一本书并返回进度。书不存在抛出 LookupError；没有配置模型密钥抛出 llm.ModelError；
+    另一本书正在翻译时抛出 BookError。这本书已经在翻译时不重复开始。"""
+    book = db.book_by_id(book_id)
+    if book is None:
+        raise LookupError("not found")
+    if not llm.api_key():
+        raise llm.ModelError("model not configured")
+    with _TRANSLATE_LOCK:
+        job = _TRANSLATE_JOBS.get(book_id)
+        if job and job["status"] == "translating":
+            return translation_status(book_id)
+        if any(j["status"] == "translating" for j in _TRANSLATE_JOBS.values()):
+            raise BookError("另一本书正在翻译，等它翻译完或停止后再开始")
+        _TRANSLATE_JOBS[book_id] = {"status": "translating", "stop": False, "error": ""}
+        threading.Thread(target=_translate_book, args=(book_id,), daemon=True).start()
+    return translation_status(book_id)
+
+
+def stop_translation(book_id) -> dict:
+    """请求停止：做完当前这一批就停下。这本书没有在翻译时只返回状态。"""
+    job = _TRANSLATE_JOBS.get(book_id)
+    if job:
+        job["stop"] = True
+    return translation_status(book_id)
+
+
+def figure_path(book_id, name) -> str | None:
+    """一张图的图片文件在磁盘上的位置；书不存在、文件名不对或文件不在时返回 None。"""
+    if db.book_by_id(book_id) is None or not _FIGURE_NAME.fullmatch(name):
+        return None
+    path = os.path.join(_figure_dir(book_id), name)
+    return path if os.path.isfile(path) else None
+
+
+def relayout_book(book_id, progress=None) -> dict:
+    """给已经上传的书补上段落类型和图（设计 D5）。
+
+    页面里的文字不会被改动：先重新解析一遍，核对每一页的文字和原来完全一样，不一样时不保存，
+    返回 {"ok": False, "pages": [文字对不上的页码]}。
+    """
+    book = db.book_by_id(book_id)
+    if book is None:
+        raise LookupError("书不存在")
+    if book["status"] != "ready":
+        raise ValueError("这本书还没有解析完成")
+    path = _book_path(book["file_path"])
+    result = parse_pdf(path, progress)
+    old = dict(db.book_page_texts(book_id))
+    new = {p["page_no"]: p["text"] for p in result["pages"]}
+    bad = sorted(n for n, t in old.items() if new.get(n) != t) + sorted(n for n in new if n not in old)
+    if bad:
+        return {"ok": False, "pages": bad, "figures": 0}
+    count = save_figure_files(path, result["pages"], _figure_dir(book_id))
+    db.save_book_blocks(book_id, [(p["page_no"], json.dumps(p["blocks"], ensure_ascii=False)) for p in result["pages"]])
+    return {"ok": True, "pages": [], "figures": count}
 
 
 def _check_color(color) -> None:
@@ -1391,6 +1817,7 @@ def delete_my_book(book_id) -> bool:
         os.remove(_book_path(path))
     except OSError:
         pass
+    shutil.rmtree(_figure_dir(book_id), ignore_errors=True)
     return True
 
 
@@ -1790,6 +2217,32 @@ def vocab_relations(word_id, user_id=1):
 
 def main():
     init_db()
+    if len(sys.argv) > 1 and sys.argv[1] == "relayout":
+        # 给已经上传的书补上段落类型和图：python3 english_buddy.py relayout <书号>
+        if len(sys.argv) < 3 or not sys.argv[2].isdigit():
+            print("用法：python3 english_buddy.py relayout <书号>")
+            return
+        try:
+            last = [-1]
+
+            def progress(done, total):
+                pct = int(done * 100 / total)
+                if pct != last[0]:
+                    last[0] = pct
+                    print(f"解析进度 {pct}%", end="\r", file=sys.stderr)
+
+            res = relayout_book(int(sys.argv[2]), progress)
+        except LookupError:
+            print("没有这本书")
+            return
+        except ValueError as e:
+            print(e)
+            return
+        if res["ok"]:
+            print(f"完成：{res['figures']} 张图")
+        else:
+            print("没有保存：这些页的文字和原来对不上 ->", res["pages"])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "fetch-roots":
         if len(sys.argv) < 3:
             print("用法: python3 english_buddy.py fetch-roots <输出文件>")

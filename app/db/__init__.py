@@ -83,7 +83,9 @@ from .queries import (
     book_marks,
     book_pages,
     book_page_text,
+    book_page_texts,
     book_words,
+    save_book_blocks,
     delete_book,
     delete_book_mark,
     existing_book_ids,
@@ -91,6 +93,7 @@ from .queries import (
     finish_book_parse,
     list_books,
     save_book_position,
+    set_book_layout,
     update_book_mark,
     update_book_progress,
 )
@@ -98,8 +101,8 @@ from .queries import (
 __all__ += [
     "Book", "BookChapter", "BookHighlight", "BookPage", "BookWord",
     "add_book", "add_book_mark", "add_study_word", "book_by_id", "book_chapters", "book_marks",
-    "book_pages", "book_page_text", "book_words", "delete_book", "delete_book_mark", "existing_book_ids",
-    "fail_book_parse", "finish_book_parse", "list_books", "save_book_position",
+    "book_pages", "book_page_text", "book_page_texts", "book_words", "save_book_blocks", "delete_book", "delete_book_mark", "existing_book_ids",
+    "fail_book_parse", "finish_book_parse", "list_books", "save_book_position", "set_book_layout",
     "update_book_mark", "update_book_progress",
 ]
 
@@ -132,3 +135,8 @@ from .models import WordRelation
 from .queries import replace_word_relations, word_relations
 
 __all__ += ["WordRelation", "replace_word_relations", "word_relations"]
+
+from .models import BookTranslation
+from .queries import book_translations, delete_book_translations, save_book_translations
+
+__all__ += ["BookTranslation", "book_translations", "delete_book_translations", "save_book_translations"]
