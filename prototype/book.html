@@ -51,6 +51,7 @@
     sel: null,         // 当前选中的文字 { page, start, end, text }
     model: null,      // 最近一次模型解释 { word, phonetic, pos, meaning }
     savedPage: 0,      // 已经保存过的阅读位置
+    page: 0,           // 顶部显示的页码（正在读的页）
     timer: null,
     pollTimer: null,
     translation: null, // 最近一次查到的翻译进度
@@ -527,6 +528,7 @@
   // 页码提示和保存的阅读位置保持一致；正文不到一屏、不会滚动时也要显示正确的页码
   function setPageLabel(page) {
     if (!page) return;
+    state.page = page;
     $("#bk-page-no").textContent = "第 " + page + " 页";
     if (page !== state.savedPage) {
       state.savedPage = page;
@@ -590,7 +592,7 @@
     var colors = API_BOOK_COLORS.map(function (c) {
       return '<button class="bk-dot bk-dot-' + c + '" data-color="' + c + '" title="用这个颜色高亮" aria-label="高亮"></button>';
     }).join("");
-    bar.innerHTML = (isWord ? '<button data-act="lookup">查词</button><button data-act="study">加入背词</button>' : "") +
+    bar.innerHTML = (isWord ? '<button data-act="lookup">查词</button><button data-act="study">加入背词</button><button data-act="graph">在图谱中查看</button>' : "") +
       '<span class="bk-colors">' + colors + "</span>" +
       '<button data-act="pick">收藏</button>' +
       (isWord ? "" : '<button data-act="translate">翻译</button>');
@@ -612,6 +614,7 @@
     var act = btn.dataset.act;
     if (act === "lookup") openWord(sel.text);
     else if (act === "study") study(sel);
+    else if (act === "graph") goToGraph(sel.text);
     else if (act === "pick") openPicker({ page: sel.page, start: sel.start, end: sel.end, text: sel.text });
     else if (act === "translate") translate(sel);
   });
@@ -720,6 +723,14 @@
       .map(function (s) { return s.trim(); }).filter(Boolean).map(esc).join("<br>");
   }
 
+  function graphBtn(word) { return '<button class="btn btn-ghost" data-graph="' + esc(word) + '">在图谱中查看</button>'; }
+
+  // 到知识图谱里看这个词；带上书号和正在读的页码，图谱页据此给出「回到阅读」
+  function goToGraph(word) {
+    location.href = "stats.html?tab=graph&word=" + encodeURIComponent(word) +
+      "&from=book&id=" + state.book.id + "&page=" + (state.page || state.book.position_page || 1);
+  }
+
   function showWord(html) {
     openModal('<div class="bk-word">' + html + "</div>");
     // 浮层里的「加入背词」用的是当前选中的词
@@ -729,6 +740,9 @@
           : { text: b.dataset.study, page: 0, start: 0, end: 0 };
         study(sel);
       });
+    });
+    dialogBody.querySelectorAll("[data-graph]").forEach(function (b) {
+      b.addEventListener("click", function () { goToGraph(b.dataset.graph); });
     });
   }
 
@@ -740,7 +754,8 @@
       var ex = await API.explainWord(word);
       if (ex.code !== 0 || !ex.data || !ex.data.found) {
         showWord('<div class="bk-word-head">' + esc(word) + '</div><p>' +
-              (ex.code !== 0 && ex.message && ex.message.indexOf("模型") === 0 ? "模型暂不可用，请稍后重试" : "暂无释义") + "</p>");
+              (ex.code !== 0 && ex.message && ex.message.indexOf("模型") === 0 ? "模型暂不可用，请稍后重试" : "暂无释义") + "</p>" +
+              '<p class="bk-actions">' + graphBtn(word) + "</p>");
         return;
       }
       var d = ex.data;
@@ -748,14 +763,14 @@
       showWord('<div class="bk-word-head">' + esc(word) + '</div><div class="bk-word-def"><span class="tag tag-primary">模型解释</span> ' +
         esc(d.phonetic || "") + (d.pos || d.meaning ? "<br>" + defHtml(d.pos, d.meaning) : "") + "</div>" +
         (d.example ? '<p class="bk-example">' + esc(d.example) + "</p>" : "") +
-        '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button></p>');
+        '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button>' + graphBtn(word) + "</p>");
       return;
     }
     var w = res.data;
     showWord('<div class="bk-word-head">' + esc(w.head) + "</div>" +
       '<div class="bk-word-def"><span class="phonetic">' + esc(w.phonetic || "") + "</span><br>" + defHtml(w.pos, w.meaning) + "</div>" +
       (w.examples || []).map(function (s) { return '<p class="bk-example">' + esc(s) + "</p>"; }).join("") +
-      '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button></p>');
+      '<p class="bk-actions"><button class="btn btn-primary" data-study="' + esc(word) + '">加入背词</button>' + graphBtn(word) + "</p>");
   }
 
   async function study(sel) {
