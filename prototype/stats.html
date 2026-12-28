@@ -98,9 +98,12 @@
 
     <section data-panel-scope="stats" data-panel="graph" hidden>
       <div class="sg-toolbar">
-        <div class="sg-search">
-          <input class="input" id="graph-q" type="search" placeholder="搜索单词或中文释义" aria-label="搜索单词" autocomplete="off">
-          <div class="sg-results" id="graph-results" hidden></div>
+        <div class="sg-left">
+          <a class="btn btn-ghost" id="graph-back" href="book.html" hidden>回到阅读</a>
+          <div class="sg-search">
+            <input class="input" id="graph-q" type="search" placeholder="搜索单词或中文释义" aria-label="搜索单词" autocomplete="off">
+            <div class="sg-results" id="graph-results" hidden></div>
+          </div>
         </div>
         <label class="vg-toggle"><input type="checkbox" id="graph-roots"> 显示同词源词根的连线</label>
       </div>
@@ -312,6 +315,15 @@
   var words = [];               // 全部单词，按拼写排序；每个词带有排布后的 x、y
   var byId = {};
   var state = { selected: null };
+  // 从读书页「在图谱中查看」进来：地址带 tab=graph&word=单词&from=book&id=书号&page=页码
+  var params = new URLSearchParams(location.search);
+  var jumpWord = params.get("word") || "";
+  var back = document.getElementById("graph-back");
+  if (params.get("tab") === "graph") activateTab("stats", "graph");
+  if (params.get("from") === "book" && params.get("id")) {
+    back.href = "book.html?id=" + encodeURIComponent(params.get("id")) + "&page=" + (Number(params.get("page")) || 1);
+    back.hidden = false;
+  }
 
   function esc(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
@@ -596,7 +608,20 @@
     cv.fit();
     svg.classList.toggle("is-low-zoom", cv.getView().k < 0.6);
     renderDetail();
+    if (jumpWord) jump();
   });
+
+  // 打开时选中地址里的词：找到就放到画布中间并选中，找不到时在详情里说明
+  function jump() {
+    var text = jumpWord.toLowerCase();
+    var w = null;
+    for (var i = 0; i < words.length; i++) {
+      if (words[i].head.toLowerCase() === text) { w = words[i]; break; }
+    }
+    if (w) { q.value = w.head; goTo(String(w.id)); return; }
+    q.value = jumpWord;
+    detail.innerHTML = '<div class="gd-word">' + esc(jumpWord) + '</div><p class="vg-state">图谱里还没有这个词</p>';
+  }
 })();
 
 /* ===== 薄弱点分析标签：四步读取进度 + 结果（演示内容，引用真实的本地状态数量） ===== */
