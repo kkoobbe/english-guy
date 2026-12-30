@@ -148,3 +148,19 @@ TBD - created by archiving change migrate-to-fastapi-and-wire-prototype. Update 
 - **WHEN** `DATA_SOURCE` 为 `auto`，后端未启动，用户点击工具条上的「翻译」
 
 - **THEN** 该函数返回表示失败的返回值，页面提示模型暂不可用
+
+### Requirement: 背词难度来自后端
+
+原型页面的背词难度 SHALL 与学习偏好一样处理：后端可用时从后端读取和保存；后端不可用或演示模式时保存在浏览器本地，下一次打开页面时沿用。
+
+#### Scenario: 后端可用
+- **WHEN** 使用者在设置页把难度选为「中」并保存，之后换一个页面开始背词
+- **THEN** 这一组按「中」执行
+
+#### Scenario: 后端不可用
+- **WHEN** 后端没有启动，使用者在设置页把难度选为「难」并保存，然后刷新页面
+- **THEN** 设置页仍显示「难」，背词按「难」执行
+
+#### Scenario: 取不到难度
+- **WHEN** 页面读不到已保存的难度
+- **THEN** 按「易」执行
